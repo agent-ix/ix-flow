@@ -1,0 +1,49 @@
+---
+id: FR-023
+title: "Native runner"
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-flow/StR-004"
+    type: "traces_to"
+---
+
+# FR-023: Native runner
+
+## Description
+
+The repository SHALL provide a native `ix-flow` executable, written in Rust
+under `rust/`, that offers the command surface of FR-001 to FR-022 and shares
+the run state format of the TypeScript runner. The native runner SHALL accept
+the commands, flags and files listed in
+[the interface record](../../docs/rust-port.md), and SHALL follow the decisions
+recorded there where it differs from the TypeScript runner.
+
+The TypeScript package and its published entry points SHALL stay in place until
+a recorded old-against-new comparison passes.
+
+## Inputs
+
+- The command line, `def.yaml` definitions, `SKILL.md` frontmatter and run
+  state files written by either runner
+
+## Outputs
+
+- The envelopes, human output, exit codes and state files of the interface
+  record
+
+## Acceptance Criteria
+
+| ID          | Criteria                                                                                                                                                          | Verification |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| FR-023-AC-1 | A run written by the TypeScript runner is read, verified and advanced by the native runner, with the same definition hash and event hashes                          | Test         |
+| FR-023-AC-2 | `progress` returns the run with its phases and transitions without changing the run file (inferred from behaviour)                                                  | Test         |
+| FR-023-AC-3 | `--gate-mode` and `--gate` override gate modes for one run, an unknown transition fails, and a cleared `hitl` gate records `gate.auto_acked` (inferred from behaviour) | Test         |
+| FR-023-AC-4 | Unknown flags, missing flag values, unexpected positionals and unsafe JSON input are refused before any state changes                                               | Test         |
+| FR-023-AC-5 | A run id that is not a single file name is refused and nothing is written outside the state directory                                                               | Test         |
+| FR-023-AC-6 | A skill carrying `scripts/invariants.js` and no external provider fails with `skill_script_unsupported`                                                             | Test         |
+| FR-023-AC-7 | A failed command exits non-zero with and without `--json`, and a deferred gate exits 0                                                                             | Test         |
+| FR-023-AC-8 | Concurrent writers to one state directory do not lose an accepted write                                                                                             | Test         |
+
+## Dependencies
+
+- **Upstream**: [FR-011](./FR-011-result-envelope.md), [FR-012](./FR-012-local-instance-store.md), [FR-013](./FR-013-event-log-and-integrity.md)

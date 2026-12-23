@@ -1,0 +1,114 @@
+# Native runner: interface record
+
+Frozen source: revision `569900e` (package version 0.3.5). The Rust runner in
+`rust/` is compared against this revision. The TypeScript stays the published
+package until that comparison passes.
+
+## Commands
+
+| Command          | Arguments                  | Flags                                             |
+| ---------------- | -------------------------- | ------------------------------------------------- |
+| `run`            | `[flow]`                   | `--path --id --name --target* --gate-mode --gate*` |
+| `status`         | `<run-id>`                 |                                                   |
+| `resume`         | `<run-id>`                 |                                                   |
+| `progress`       | `<run-id>`                 |                                                   |
+| `advance`        | `<run-id> <phase>`         |                                                   |
+| `ack`            | `<run-id> <token>`         | `--reviewer --kind --note`                        |
+| `record-answers` | `<run-id> <interview-id>`  | `--answers` or `--answers-file`, `--merge`        |
+| `recipe`         | `<run-id> <name>`          |                                                   |
+| `add-item`       | `<run-id> <type>`          | `--item` or `--item-file`                         |
+| `update-item`    | `<run-id> <type> <item-id>` | `--patch` or `--patch-file`                      |
+| `link-items`     | `<run-id>`                 | `--link` or `--link-file`                         |
+| `verify`         | `<run-id>`                 |                                                   |
+| `history`        | `<run-id>`                 |                                                   |
+| `version`        |                            |                                                   |
+
+Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
+`--config-root` (default `~/.ix`), `--no-project-config`, `--version`, `-v`,
+`--help`, `-h`. Flags take `--flag value` or `--flag=value`. `*` repeats.
+
+## Exit codes
+
+| Outcome                                      | Code |
+| -------------------------------------------- | ---- |
+| Success, help, version, deferred gate        | 0    |
+| `verify` on a broken chain                   | 0    |
+| Failed command, usage error                  | 1    |
+
+## Files written
+
+- `<state-dir>/instances/<id>.json`: one run, two-space JSON, mode `0600`,
+  replaced by rename.
+- `<state-dir>/index.json`: `{ "instances": [summary] }`.
+- `<state-dir>/.lock`: writer lock (native runner only).
+- Artifact template targets, under the parent of the state directory.
+
+## Schemas
+
+- Run file: `id, defName, defVersion, defHash, writerVersion, name, targets,
+  phase, gateConfig, openGates, satisfiedGates, items, links, artifacts,
+  openQuestions, events, stateVersion, skillPath?`.
+- Event: `id, ts, actor{kind,id,ackToken?}, kind, payload, prevHash, hash`.
+  `hash` is SHA-256 of the canonical JSON of the other fields.
+- Event kinds: `workflow.created`, `phase.advanced`, `gate.deferred`,
+  `gate.acknowledged`, `gate.auto_acked`, `interview.answers_recorded`,
+  `item.added`, `item.updated`, `item.system_seeded`, `items.linked`.
+- Envelope: see FR-011. Definition: see FR-014. Skill: see FR-016.
+- External provider request and result: see FR-022.
+
+## Requirements checked against behaviour
+
+Stated requirements that the frozen source does not meet as written:
+
+| Requirement | Behaviour of the frozen source                                                  | Native runner              |
+| ----------- | ------------------------------------------------------------------------------- | -------------------------- |
+| FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`       | same                       |
+| FR-011-AC-4 | `--json` errors exit 0                                                          | exits 1                    |
+| FR-011      | `transitions_available` is always empty                                         | same                       |
+| FR-002      | the CLI reads no environment or config file for its settings                    | same                       |
+| FR-005-AC-4 | a `terminal` phase with outgoing transitions is accepted                        | same                       |
+| FR-021      | no writer lock: two processes can both pass the version check and lose a write  | lock held across the check |
+| FR-015-AC-2 | custom invariants load from `scripts/invariants.js`                             | not met, see below         |
+
+Behaviour with no requirement before this record (inferred): `progress`,
+`--gate-mode`, `--gate`, `ack --kind` (accepted and ignored), the `resume`
+guidance text, the no-event result of an unchanged `record-answers`.
+
+## Differences decided
+
+`scripts/invariants.js` is an ECMAScript module that the TypeScript runner
+imports into its own process. A native program cannot do that. A skill that
+carries it fails with `skill_script_unsupported`; the external provider of
+FR-022 is the supported form. This is a gap against FR-015-AC-2 and the last
+sentence of the second paragraph of FR-022.
+
+Input the frozen source accepted by accident and the native runner refuses:
+
+- unknown flags, a value flag without a value, unexpected positionals, an empty
+  `--id` or `--reviewer`;
+- a run id that is empty, `.`, `..` or holds a path separator (the old runner
+  wrote outside the state directory);
+- JSON input with duplicate keys, a `__proto__` key (left out of the event
+  hash), a number above 2^53 in magnitude, or nesting deeper than 64;
+- a `link-items` link that is not an object;
+- a recipe step without its `item`, `patch` or `link`;
+- duplicate phase names, duplicate transitions, duplicate workflow names in one
+  skill;
+- `SKILL.md` fences that are not a whole `---` line;
+- invariant names that only match an object prototype member, such as
+  `constructor`;
+- `custom_invariant:interview.complete` (unbounded recursion);
+- artifact targets or sources that leave their root through a symlink, and
+  templates that are not UTF-8.
+
+Other differences:
+
+- No update offer at start-up.
+- `index.json` is ordered by byte order of the id, not by locale collation, and
+  an unreadable run file is left out instead of failing the command.
+- A run file with fields outside the schema is refused.
+- `resume` prints its guidance only when the status was read.
+- Message text that came from the YAML, schema, JSON or operating system
+  library differs. Error codes are the same.
+- The Rust library has no in-process JavaScript plugin registry; a host
+  registers parsed workflows directly.

@@ -8,6 +8,7 @@ description: "Chronological log of structural changes to this bundle."
 
 ## History
 
+- **2026-12-23** — Added [FR-023](./functional/FR-023-native-runner.md) for the native runner.
 - **2026-06-17** — Atomicity pass from spec-review: split the multi-capability FRs into
   one-capability-per-FR. [FR-004](./functional/FR-004-inspect-runs.md) now covers `status` only, with [FR-017](./functional/FR-017-resume-a-run.md) (`resume`) and [FR-018](./functional/FR-018-query-run-history.md)
   (`history`) split out; [FR-009](./functional/FR-009-workflow-data-items.md) covers `add-item` only, with [FR-019](./functional/FR-019-update-a-workflow-item.md) (`update-item`) and

@@ -50,6 +50,7 @@ okf_version: "0.1"
 - [FR-020: Link workflow items](./functional/FR-020-link-workflow-items.md)
 - [FR-021: Optimistic concurrency control](./functional/FR-021-optimistic-concurrency.md)
 - [FR-022: External invariant providers](./functional/FR-022-external-invariant-providers.md)
+- [FR-023: Native runner](./functional/FR-023-native-runner.md)
 - [NFR-001: Agent-readable, deterministic output](./nonfunctional/NFR-001-agent-readable-output.md)
 - [NFR-002: Local-first operation](./nonfunctional/NFR-002-local-first.md)
 - [NFR-003: Auditable, tamper-evident state](./nonfunctional/NFR-003-tamper-evident-state.md)
