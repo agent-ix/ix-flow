@@ -1,0 +1,20 @@
+{
+  "instances": [
+    {
+      "id": "ts-auto",
+      "name": "review",
+      "defName": "review",
+      "defVersion": "1.0.0",
+      "phase": "done",
+      "stateVersion": 4
+    },
+    {
+      "id": "ts-run",
+      "name": "review",
+      "defName": "review",
+      "defVersion": "1.0.0",
+      "phase": "review",
+      "stateVersion": 6
+    }
+  ]
+}

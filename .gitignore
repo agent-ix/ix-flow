@@ -11,3 +11,6 @@ coverage/
 # Eval harness runtime artifacts
 evals/.bin/
 evals/reports/
+
+# Native runner build output
+rust/target/

@@ -1,0 +1,235 @@
+{
+  "ok": true,
+  "command": "status",
+  "instance_id": "ts-run",
+  "state": "ok",
+  "data": {
+    "id": "ts-run",
+    "defName": "review",
+    "defVersion": "1.0.0",
+    "defHash": "e8f4387323595d45481bf7b822f6715745ff9a1f679d471b538d65383acc1527",
+    "writerVersion": "0.1.0",
+    "name": "review",
+    "targets": [
+      {
+        "kind": "file",
+        "ref": "a.md"
+      },
+      {
+        "kind": "file",
+        "ref": "é.md"
+      }
+    ],
+    "phase": "review",
+    "gateConfig": {
+      "intake->review": "auto",
+      "review->done": "hitl"
+    },
+    "openGates": [
+      {
+        "token": "ack_cf8ae98a-09da-4de1-b5b7-8c0dc1e46ace",
+        "transitionKey": "review->done",
+        "from": "review",
+        "to": "done",
+        "kind": "review->done",
+        "issuedAt": "2026-12-23T23:54:51.583Z"
+      }
+    ],
+    "satisfiedGates": [],
+    "items": {
+      "scope": [
+        {
+          "title": "é   \u0001",
+          "tags": [
+            "x"
+          ],
+          "id": "scope",
+          "interviewId": "scope",
+          "answeredAt": "2026-12-23T23:54:50.648Z"
+        }
+      ],
+      "note": [
+        {
+          "9": 2,
+          "10": 1,
+          "id": "n1",
+          "😀": "a",
+          "": "b",
+          "f": 2.5,
+          "g": 1e-7,
+          "z": {
+            "b": 1,
+            "a": []
+          },
+          "extra": null
+        }
+      ]
+    },
+    "links": [
+      {
+        "from": "n1",
+        "to": "scope"
+      }
+    ],
+    "artifacts": [],
+    "openQuestions": [],
+    "events": [
+      {
+        "id": "evt_d3d5aec0-1c3c-428c-b350-1b8b7744dd45",
+        "ts": "2026-12-23T23:54:50.464Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "workflow.created",
+        "payload": {
+          "definitionName": "review"
+        },
+        "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "hash": "8a40bd9a7128fff5957a2c0b639bfde706590d3a4674ce0de309f1d406aab255"
+      },
+      {
+        "id": "evt_477b033d-8a51-4ddd-af09-ab5b40095521",
+        "ts": "2026-12-23T23:54:50.648Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "interview.answers_recorded",
+        "payload": {
+          "interviewId": "scope",
+          "itemType": "scope",
+          "itemId": "scope",
+          "merge": false
+        },
+        "prevHash": "8a40bd9a7128fff5957a2c0b639bfde706590d3a4674ce0de309f1d406aab255",
+        "hash": "7314ba2cd38cc47dd457919c6138318b7b0f56cee52cf244797849554cd40742"
+      },
+      {
+        "id": "evt_d03fd0b6-1867-4b6d-a0e7-9d3c10113848",
+        "ts": "2026-12-23T23:54:50.846Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "item.added",
+        "payload": {
+          "type": "note",
+          "itemId": "n1"
+        },
+        "prevHash": "7314ba2cd38cc47dd457919c6138318b7b0f56cee52cf244797849554cd40742",
+        "hash": "ebab74f7c4e58239f6c303bc2f822f763573bb43ebfb28f13985c8245b2e49d4"
+      },
+      {
+        "id": "evt_fd708f97-6586-4127-b655-d8bd32145108",
+        "ts": "2026-12-23T23:54:51.035Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "item.updated",
+        "payload": {
+          "type": "note",
+          "itemId": "n1"
+        },
+        "prevHash": "ebab74f7c4e58239f6c303bc2f822f763573bb43ebfb28f13985c8245b2e49d4",
+        "hash": "e036c68172b5aee732b86fee0f3c3351282678030d6bbec71bd02390384bcfb8"
+      },
+      {
+        "id": "evt_03af71fa-f704-4369-9503-98f9873332ea",
+        "ts": "2026-12-23T23:54:51.204Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "items.linked",
+        "payload": {
+          "link": {
+            "from": "n1",
+            "to": "scope"
+          }
+        },
+        "prevHash": "e036c68172b5aee732b86fee0f3c3351282678030d6bbec71bd02390384bcfb8",
+        "hash": "29fa2158f41afa153618e4407f3baab1c34b1b3afd290871cf408898ac7796d5"
+      },
+      {
+        "id": "evt_5da8fe48-082a-4e3f-80ca-213713233263",
+        "ts": "2026-12-23T23:54:51.399Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "phase.advanced",
+        "payload": {
+          "from": "intake",
+          "to": "review"
+        },
+        "prevHash": "29fa2158f41afa153618e4407f3baab1c34b1b3afd290871cf408898ac7796d5",
+        "hash": "54e4ad25610d381ef8b977930c01055bb038419aeca8e9731eb1fd107e2ec6a5"
+      },
+      {
+        "id": "evt_af50947f-63cc-4c48-9cca-a36890f70c6e",
+        "ts": "2026-12-23T23:54:51.583Z",
+        "actor": {
+          "kind": "agent",
+          "id": "ix-flow"
+        },
+        "kind": "gate.deferred",
+        "payload": {
+          "token": "ack_cf8ae98a-09da-4de1-b5b7-8c0dc1e46ace",
+          "transitionKey": "review->done",
+          "from": "review",
+          "to": "done",
+          "kind": "review->done",
+          "issuedAt": "2026-12-23T23:54:51.583Z"
+        },
+        "prevHash": "54e4ad25610d381ef8b977930c01055bb038419aeca8e9731eb1fd107e2ec6a5",
+        "hash": "749272086c346d498498476751a3dfb24ab427787e9f55dd0f05177682b8fe6c"
+      }
+    ],
+    "stateVersion": 6,
+    "skillPath": {
+      "relative": "skill",
+      "absolute": "/nonexistent/skill"
+    }
+  },
+  "events": [],
+  "summary": {
+    "id": "ts-run",
+    "name": "review",
+    "defName": "review",
+    "defVersion": "1.0.0",
+    "phase": "review",
+    "stateVersion": 6
+  },
+  "current_phase": "review",
+  "transitions_available": [],
+  "open_gates": [
+    {
+      "token": "ack_cf8ae98a-09da-4de1-b5b7-8c0dc1e46ace",
+      "transitionKey": "review->done",
+      "from": "review",
+      "to": "done",
+      "kind": "review->done",
+      "issuedAt": "2026-12-23T23:54:51.583Z"
+    }
+  ],
+  "state_version": 6,
+  "def_hash": "e8f4387323595d45481bf7b822f6715745ff9a1f679d471b538d65383acc1527",
+  "cli_version": "0.3.5",
+  "next_actions": [
+    {
+      "command": "ix-flow ack ts-run ack_cf8ae98a-09da-4de1-b5b7-8c0dc1e46ace --reviewer <user>",
+      "description": "Record human approval to complete the deferred transition.",
+      "required_for": "advance to done"
+    },
+    {
+      "command": "ix-flow advance ts-run done",
+      "description": "Retry the deferred transition after acknowledgement."
+    }
+  ],
+  "nextActions": [
+    "ix-flow ack ts-run ack_cf8ae98a-09da-4de1-b5b7-8c0dc1e46ace --reviewer <user>",
+    "ix-flow advance ts-run done"
+  ]
+}

@@ -4,6 +4,12 @@ Frozen source: revision `569900e` (package version 0.3.5). The Rust runner in
 `rust/` is compared against this revision. The TypeScript stays the published
 package until that comparison passes.
 
+```bash
+cargo test --manifest-path rust/Cargo.toml
+```
+
+The provider tests run the Node fixture `tests/fixtures/external-invariant-provider.mjs`.
+
 ## Commands
 
 | Command          | Arguments                  | Flags                                             |
@@ -63,6 +69,7 @@ Stated requirements that the frozen source does not meet as written:
 | Requirement | Behaviour of the frozen source                                                  | Native runner              |
 | ----------- | ------------------------------------------------------------------------------- | -------------------------- |
 | FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`       | same                       |
+| FR-009-AC-3 | `add-item` refuses a system-owned type even while it is empty; only a host seeds it | same |
 | FR-011-AC-4 | `--json` errors exit 0                                                          | exits 1                    |
 | FR-011      | `transitions_available` is always empty                                         | same                       |
 | FR-002      | the CLI reads no environment or config file for its settings                    | same                       |
@@ -98,6 +105,7 @@ Input the frozen source accepted by accident and the native runner refuses:
 - invariant names that only match an object prototype member, such as
   `constructor`;
 - `custom_invariant:interview.complete` (unbounded recursion);
+- a definition integer outside 64 bits (`definition_yaml_parse_failed`);
 - artifact targets or sources that leave their root through a symlink, and
   templates that are not UTF-8.
 

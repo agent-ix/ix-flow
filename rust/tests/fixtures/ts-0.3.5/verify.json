@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "command": "verify-chain",
+  "instance_id": "ts-run",
+  "state": "ok",
+  "data": {
+    "ok": true
+  },
+  "events": [],
+  "summary": {
+    "id": "ts-run",
+    "name": "review",
+    "defName": "review",
+    "defVersion": "1.0.0",
+    "phase": "review",
+    "stateVersion": 6
+  },
+  "current_phase": "review",
+  "open_gates": [],
+  "state_version": 6,
+  "cli_version": "0.3.5",
+  "next_actions": [
+    {
+      "command": "ix-flow status ts-run",
+      "description": "Inspect current workflow state."
+    }
+  ],
+  "nextActions": [
+    "ix-flow status ts-run"
+  ]
+}

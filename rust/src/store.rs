@@ -1,0 +1,187 @@
+//! One JSON file per run under a state directory, plus an index.
+
+use std::fs;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+
+use ix_trace_rs::implements;
+use serde::Serialize;
+use serde_json::json;
+
+use crate::error::{CoreError, ErrorCode, Result};
+use crate::event::Event;
+use crate::instance::Instance;
+use crate::json;
+
+/// The local run store.
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+fn io_error(path: &Path, error: &std::io::Error) -> CoreError {
+    CoreError::command_failed(format!("{}: {error}", path.display()))
+}
+
+/// Refuses a run id that would name a file outside `instances/`.
+#[implements("FR-023-AC-5")]
+pub fn check_id(id: &str) -> Result<()> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', '\0']) {
+        return Err(CoreError::new(
+            ErrorCode::InstanceIdInvalid,
+            format!("Workflow instance id '{id}' is not a valid file name."),
+            json!({ "id": id }),
+        ));
+    }
+    Ok(())
+}
+
+impl Store {
+    /// A store rooted at `root`.
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn instance_path(&self, id: &str) -> PathBuf {
+        self.root.join("instances").join(format!("{id}.json"))
+    }
+
+    /// Takes the writer lock. It is released when the file is dropped.
+    #[implements("FR-021-AC-1", "FR-023-AC-8")]
+    fn lock(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.root).map_err(|e| io_error(&self.root, &e))?;
+        let path = self.root.join(".lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| io_error(&path, &e))?;
+        file.lock().map_err(|e| io_error(&path, &e))?;
+        Ok(file)
+    }
+
+    fn maybe_get(&self, id: &str) -> Result<Option<Instance>> {
+        check_id(id)?;
+        let path = self.instance_path(id);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(&path, &e)),
+        };
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))
+    }
+
+    /// Reads a run.
+    #[implements("FR-012-AC-1", "FR-012-AC-4")]
+    pub fn get(&self, id: &str) -> Result<Instance> {
+        self.maybe_get(id)?.ok_or_else(|| {
+            CoreError::new(
+                ErrorCode::InstanceNotFound,
+                format!("Workflow instance '{id}' was not found."),
+                json!({ "id": id }),
+            )
+        })
+    }
+
+    /// Writes a new run; an existing id is refused.
+    #[implements("FR-021-AC-2")]
+    pub fn create(&self, instance: &Instance) -> Result<()> {
+        check_id(&instance.id)?;
+        let _lock = self.lock()?;
+        if let Some(existing) = self.maybe_get(&instance.id)? {
+            return Err(conflict(&instance.id, 0, existing.state_version));
+        }
+        write_json(&self.instance_path(&instance.id), instance)?;
+        self.write_index()
+    }
+
+    /// Appends `events` to the stored log and replaces the run's state with
+    /// `next`, if the stored version is still `expected`.
+    #[implements("FR-021-AC-1", "FR-021-AC-3", "FR-023-AC-8")]
+    pub fn append_and_save(
+        &self,
+        id: &str,
+        events: &[Event],
+        mut next: Instance,
+        expected: u64,
+    ) -> Result<()> {
+        check_id(id)?;
+        let _lock = self.lock()?;
+        let current = self.get(id)?;
+        if current.state_version != expected {
+            return Err(conflict(id, expected, current.state_version));
+        }
+        next.id = id.to_owned();
+        next.events = current.events;
+        next.events.extend_from_slice(events);
+        next.state_version = expected + 1;
+        write_json(&self.instance_path(id), &next)?;
+        self.write_index()
+    }
+
+    fn write_index(&self) -> Result<()> {
+        let dir = self.root.join("instances");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_error(&dir, &e)),
+        };
+        let mut summaries = Vec::new();
+        for entry in entries {
+            let name = entry.map_err(|e| io_error(&dir, &e))?.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                continue;
+            };
+            // The index is derived: one unreadable run must not fail the
+            // write that already happened.
+            if let Ok(Some(instance)) = self.maybe_get(id) {
+                summaries.push(instance.summary());
+            }
+        }
+        summaries.sort_by(|a, b| a.id.cmp(&b.id));
+        write_json(
+            &self.root.join("index.json"),
+            &json!({ "instances": summaries }),
+        )
+    }
+}
+
+fn conflict(id: &str, expected: u64, actual: u64) -> CoreError {
+    CoreError::new(
+        ErrorCode::StateVersionMismatch,
+        format!("Workflow instance '{id}' has version {actual}, expected {expected}."),
+        json!({ "id": id, "expectedVersion": expected, "actualVersion": actual }),
+    )
+}
+
+/// Writes through a temporary file renamed into place, mode `0600`.
+#[implements("FR-012-AC-3")]
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let value = serde_json::to_value(value)
+        .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(
+        ".tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let tmp = PathBuf::from(tmp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(format!("{}\n", json::pretty(&value)).as_bytes()))
+        .and_then(|()| fs::rename(&tmp, path));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        io_error(path, &e)
+    })
+}
