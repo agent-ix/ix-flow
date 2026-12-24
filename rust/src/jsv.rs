@@ -86,9 +86,7 @@ pub(crate) fn prop<'a>(value: Option<&'a Value>, key: &str) -> Option<Cow<'a, Va
         Value::Object(map) => map.get(key).map(Cow::Borrowed),
         Value::Array(items) if key == "length" => Some(Cow::Owned(items.len().into())),
         Value::Array(items) => items.get(index()?).map(Cow::Borrowed),
-        Value::String(text) if key == "length" => {
-            Some(Cow::Owned(text.encode_utf16().count().into()))
-        }
+        Value::String(text) if key == "length" => Some(Cow::Owned(json::units(text).len().into())),
         Value::String(text) => units(text).into_iter().nth(index()?).map(Cow::Owned),
         _ => None,
     }
