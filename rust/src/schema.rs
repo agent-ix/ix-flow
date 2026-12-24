@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::json;
+use crate::jsv;
 
 const PROTO: &str = "__proto__";
 const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -576,17 +577,7 @@ fn refine_definition(issues: &mut Issues, def: &Map<String, Value>) {
     for (id, interview) in table("interviews") {
         let name = text(interview.get("itemType")).unwrap_or_default();
         // `in` also finds what every JavaScript object inherits.
-        let inherited = [
-            PROTO,
-            "constructor",
-            "hasOwnProperty",
-            "isPrototypeOf",
-            "propertyIsEnumerable",
-            "toLocaleString",
-            "toString",
-            "valueOf",
-        ];
-        if !declares(&name) && !inherited.contains(&name.as_str()) {
+        if !declares(&name) && jsv::inherited(&name).is_none() {
             let path = vec![
                 Step::Key("interviews"),
                 Step::Key(id),

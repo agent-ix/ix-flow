@@ -313,7 +313,7 @@ fn publishing_needs_a_binary_for_every_platform() {
     assert!(said.contains("linux-arm64, darwin-x64;"), "{said}");
 }
 
-#[trace("FR-006-AC-1")]
+#[trace("FR-002-AC-4")]
 #[test]
 fn the_launcher_names_the_released_version() {
     let project = Project::new();

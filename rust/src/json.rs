@@ -86,8 +86,15 @@ pub(crate) fn reveal(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// One UTF-16 unit as text; half of a surrogate pair is held as its sentinel.
+pub(crate) fn unit_text(unit: u16) -> String {
+    char::from_u32(unit.into())
+        .unwrap_or_else(|| sentinel(unit))
+        .to_string()
+}
+
 /// The UTF-16 units JavaScript would hold for `text`.
-fn units(text: &str) -> Vec<u16> {
+pub(crate) fn units(text: &str) -> Vec<u16> {
     let mut out = Vec::with_capacity(text.len());
     let mut chars = text.chars();
     let mut buffer = [0; 2];

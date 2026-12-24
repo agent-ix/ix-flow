@@ -73,8 +73,9 @@ pub(crate) fn string(value: Option<&Value>) -> String {
 }
 
 fn units(text: &str) -> Vec<Value> {
-    text.encode_utf16()
-        .map(|unit| Value::from(String::from_utf16_lossy(&[unit])))
+    json::units(text)
+        .into_iter()
+        .map(|unit| Value::from(json::unit_text(unit)))
         .collect()
 }
 
