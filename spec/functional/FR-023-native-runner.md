@@ -40,9 +40,14 @@ a recorded old-against-new comparison passes.
 | FR-023-AC-3 | `--gate-mode` and `--gate` override gate modes for one run, an unknown transition fails, and a cleared `hitl` gate records `gate.auto_acked` (inferred from behaviour) | Test         |
 | FR-023-AC-4 | Unknown flags, missing flag values, unexpected positionals and unsafe JSON input are refused before any state changes                                                  | Test         |
 | FR-023-AC-5 | A run id that is not a single file name is refused and nothing is written outside the state directory                                                                  | Test         |
-| FR-023-AC-6 | A skill carrying `scripts/invariants.js` and no external provider fails with `skill_script_unsupported`                                                                | Test         |
+| FR-023-AC-6 | A skill carrying `scripts/invariants.js` and no external provider is loaded and evaluated with Node with the precedence of FR-015 (caller, then core, then skill); a missing Node, a host exit, an unreadable reply, a thrown evaluator or a result that cannot be encoded leaves the gate held and writes nothing | Test |
 | FR-023-AC-7 | A failed command exits non-zero with and without `--json`, and a deferred gate exits 0                                                                                 | Test         |
 | FR-023-AC-8 | Concurrent writers to one state directory do not lose an accepted write                                                                                                | Test         |
+| FR-023-AC-9 | The TypeScript runner 0.3.5 reads, verifies and advances a run the native runner wrote                                                                                 | Test         |
+| FR-023-AC-10 | The `./host` export offers `WorkflowCommandRunner` over the native runner with the methods `create`, `status`, `progress`, `ack`, `recordAnswers`, `runRecipe`, `advance`, `addItem`, `seedSystemOwnedItem`, `updateItem`, `linkItems`, `history` and `verifyChain`, and the options `config`, `cwd`, `store`, `actor`, `now`, `idFactory`, `plugins` and `invariants` | Test |
+| FR-023-AC-11 | The `.` export and the `ix-flow` bin run the native executable and mirror its exit code or signal                                                                      | Test         |
+| FR-023-AC-12 | The TypeScript store performs its version check and write in the native process, under the native writer lock                                                           | Test         |
+| FR-023-AC-13 | The npm tarball, installed with scripts disabled, runs the native binary for its platform (linux, darwin and win32 on x64 and arm64); a platform with no binary fails with a message naming it | Test |
 
 ## Dependencies
 
