@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { trace } from "@agent-ix/ix-trace-ts/vitest";
+import spawn from "cross-spawn";
 import { loadSkill } from "../src/workflow-core/plugin";
 import { parseWorkflowDef } from "../src/workflow-core/definition.js";
 import { WorkflowCommandRunner } from "../src/host.js";
@@ -432,6 +433,25 @@ test("distinguishes provider process-boundary failures", async () => {
     "invariant_provider_output_oversized",
   );
 }, 10_000);
+
+// Trace: FR-022-AC-5, TC-011.
+test("reports a synchronous spawn throw as a spawn failure", async () => {
+  // cross-spawn throws this on Windows only, so it is injected here.
+  const spy = vi.spyOn(spawn, "sync").mockImplementation(() => {
+    throw new TypeError(
+      "The command and its arguments cannot contain line breaks when executed through cmd.exe",
+    );
+  });
+  try {
+    await expectProviderBoundaryError(
+      { args: ["first\nsecond"] },
+      "invariant_provider_spawn_failed",
+    );
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 // Trace: FR-022-AC-6, TC-012.
 test("distinguishes invalid provider result families", async () => {
