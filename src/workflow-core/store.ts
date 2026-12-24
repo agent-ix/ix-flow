@@ -1,11 +1,13 @@
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { InstanceNotFoundError, StateVersionConflictError } from "./errors.js";
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { nativeBinary } from "../binary.js";
 import {
-  summarizeInstance,
-  type InstanceSummary,
-  type WorkflowInstance,
-} from "./instance.js";
+  InstanceNotFoundError,
+  StateVersionConflictError,
+  WorkflowCoreError,
+} from "./errors.js";
+import { type InstanceSummary, type WorkflowInstance } from "./instance.js";
 
 export const DEFAULT_STATE_DIR = ".workflow";
 
@@ -28,17 +30,10 @@ interface IndexFile {
 export class JsonFileInstanceStore implements InstanceStore {
   constructor(private readonly rootDir: string = DEFAULT_STATE_DIR) {}
 
+  // Writes go through the native runner, so both runners check the version and
+  // write under one lock.
   async create(instance: WorkflowInstance): Promise<void> {
-    const existing = await this.maybeGet(instance.id);
-    if (existing) {
-      throw new StateVersionConflictError(
-        instance.id,
-        0,
-        existing.stateVersion,
-      );
-    }
-    await this.writeInstance(instance);
-    await this.writeIndex(await this.computeIndex());
+    await commit({ operation: "create", stateDir: this.rootDir, instance });
   }
 
   async get(id: string): Promise<WorkflowInstance> {
@@ -53,22 +48,14 @@ export class JsonFileInstanceStore implements InstanceStore {
     newState: WorkflowInstance,
     expectedVersion: number,
   ): Promise<void> {
-    const current = await this.get(id);
-    if (current.stateVersion !== expectedVersion) {
-      throw new StateVersionConflictError(
-        id,
-        expectedVersion,
-        current.stateVersion,
-      );
-    }
-    const nextState: WorkflowInstance = {
-      ...newState,
+    await commit({
+      operation: "append",
+      stateDir: this.rootDir,
       id,
-      events: [...current.events, ...events],
-      stateVersion: expectedVersion + 1,
-    };
-    await this.writeInstance(nextState);
-    await this.writeIndex(await this.computeIndex());
+      events,
+      state: newState,
+      expectedVersion,
+    });
   }
 
   async list(): Promise<InstanceSummary[]> {
@@ -91,36 +78,6 @@ export class JsonFileInstanceStore implements InstanceStore {
     }
   }
 
-  private async computeIndex(): Promise<InstanceSummary[]> {
-    const instanceIds = await this.listInstanceIds();
-    const summaries: InstanceSummary[] = [];
-    for (const id of instanceIds) {
-      const instance = await this.maybeGet(id);
-      if (instance) summaries.push(summarizeInstance(instance));
-    }
-    return summaries.sort((a, b) => a.id.localeCompare(b.id));
-  }
-
-  private async listInstanceIds(): Promise<string[]> {
-    try {
-      const entries = await readdir(join(this.rootDir, "instances"));
-      return entries
-        .filter((entry) => entry.endsWith(".json"))
-        .map((entry) => entry.slice(0, -".json".length));
-    } catch (err) {
-      if (isNotFound(err)) return [];
-      throw err;
-    }
-  }
-
-  private async writeInstance(instance: WorkflowInstance): Promise<void> {
-    await atomicWriteJson(this.instancePath(instance.id), instance);
-  }
-
-  private async writeIndex(instances: InstanceSummary[]): Promise<void> {
-    await atomicWriteJson(this.indexPath(), { instances });
-  }
-
   private instancePath(id: string): string {
     return join(this.rootDir, "instances", `${id}.json`);
   }
@@ -130,13 +87,36 @@ export class JsonFileInstanceStore implements InstanceStore {
   }
 }
 
-async function atomicWriteJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const tmpPath = `${path}.tmp.${process.pid}.${Date.now()}`;
-  await writeFile(tmpPath, JSON.stringify(value, null, 2) + "\n", {
-    mode: 0o600,
+interface CommitFailure {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+async function commit(request: Record<string, unknown>): Promise<void> {
+  const reply = await new Promise<string>((resolve, reject) => {
+    const child = spawn(nativeBinary(), ["__commit"]);
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (err += chunk));
+    child.stdin.on("error", () => {});
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0 ? resolve(out) : reject(new Error(`ix-flow write: ${err}`)),
+    );
+    child.stdin.end(JSON.stringify(request));
   });
-  await rename(tmpPath, path);
+  const { error } = JSON.parse(reply) as { error?: CommitFailure };
+  if (!error) return;
+  if (error.code === "state_version_mismatch") {
+    throw new StateVersionConflictError(
+      String(error.details.id),
+      Number(error.details.expectedVersion),
+      Number(error.details.actualVersion),
+    );
+  }
+  throw new WorkflowCoreError(error.code, error.message, error.details);
 }
 
 function isNotFound(err: unknown): boolean {
