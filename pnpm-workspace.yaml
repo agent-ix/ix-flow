@@ -2,6 +2,11 @@ minimumReleaseAge: 14400
 minimumReleaseAgeExclude:
   - "@agent-ix/*"
 
+overrides:
+  # Transitive through @agent-ix/ix-cli-core > ix-ui-cli > ink.
+  "ws@>=8.0.0 <8.23.0": "^8.23.0"
+  "es-toolkit@>=1.26.0 <1.53.1": "~1.53.1"
+
 updateConfig:
   ignoreDependencies:
     - typescript
