@@ -199,7 +199,7 @@ test("a state directory that cannot be written is reported with the released cod
     [file, ["status", "r"]],
     [plain, long],
     [index, RUN],
-    ...(process.platform === "win32" ? [] : [[loop, RUN] as const]),
+    [loop, RUN],
   ] as const) {
     const { old, native } = both(files, [...args]);
     expect(codeOf(native.out)).toBe(codeOf(old.out));
@@ -513,7 +513,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const hosts: Record<string, string>[] = [
     {},
     { IX_FLOW_NODE: join(cwd, "absent") },
-    ...(process.platform === "win32" ? [] : [{ IX_FLOW_NODE: garbled }]),
+    { IX_FLOW_NODE: garbled },
   ];
   for (const env of hosts) {
     const advanced = command("native", cwd, ["advance", "r", "closed"], env);
@@ -545,7 +545,7 @@ test("a caller's invariant takes precedence over the skill's", async () => {
   }
 });
 
-test.runIf(process.platform !== "win32")(
+test(
   "the bin mirrors the native program's exit code and signal",
   () => {
     trace("FR-023-AC-11");

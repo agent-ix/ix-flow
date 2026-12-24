@@ -21,9 +21,8 @@ export function nativeBinary(): string {
   const override = process.env.IX_FLOW_BINARY;
   if (override) return override;
   const platform = `${process.platform}-${process.arch}`;
-  const name = process.platform === "win32" ? "ix-flow.exe" : "ix-flow";
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
-  const path = join(root, "dist", "native", platform, name);
+  const path = join(root, "dist", "native", platform, "ix-flow");
   if (!existsSync(path)) {
     throw new Error(
       `ix-flow has no native binary for ${platform} (looked at ${path})`,

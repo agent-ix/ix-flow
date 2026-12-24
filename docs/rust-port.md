@@ -8,10 +8,10 @@ comparison.
 `pnpm run build` compiles the binary with the toolchain `rust/rust-toolchain.toml`
 names and puts it under `dist/native/`; `pnpm test` then runs the package tests,
 which include the same calls on the released 0.3.5 runner and on this one.
-Publishing first cross-builds linux, darwin and win32 on x64 and arm64 into
+Publishing first cross-builds linux and darwin on x64 and arm64 into
 `native/` (`pnpm run build:platforms`, on a Linux or macOS host with `rustup`,
 `curl`, `tar` with xz and the network; it fetches a pinned Zig and
-`cargo-zigbuild`) and is refused unless `dist/native/` then holds all six
+`cargo-zigbuild`) and is refused unless `dist/native/` then holds all four
 (`pnpm run check:binaries`).
 
 ```bash

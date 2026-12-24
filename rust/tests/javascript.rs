@@ -280,23 +280,11 @@ fn header(platform: &str) -> Vec<u8> {
 #[test]
 fn publishing_needs_a_binary_for_every_platform() {
     let project = Project::new();
-    let platforms = [
-        "linux-x64",
-        "linux-arm64",
-        "darwin-x64",
-        "darwin-arm64",
-        "win32-x64",
-        "win32-arm64",
-    ];
+    let platforms = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
     let place = |directory: &str, platform: &str| {
-        let extension = if platform.starts_with("win32") {
-            ".exe"
-        } else {
-            ""
-        };
         let path = project.root().join("native").join(directory);
         std::fs::create_dir_all(&path).expect("directory");
-        std::fs::write(path.join(format!("ix-flow{extension}")), header(platform)).expect("binary");
+        std::fs::write(path.join("ix-flow"), header(platform)).expect("binary");
     };
     for platform in platforms {
         place(platform, platform);

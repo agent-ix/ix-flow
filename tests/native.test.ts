@@ -140,7 +140,7 @@ test("the installed package runs its binary with scripts disabled", () => {
     cpSync(join(root, entry), join(staging, entry), { recursive: true });
   }
   const platform = `${process.platform}-${process.arch}`;
-  const name = process.platform === "win32" ? "ix-flow.exe" : "ix-flow";
+  const name = "ix-flow";
   const native = join(staging, "dist", "native", platform);
   mkdirSync(native, { recursive: true });
   // A release build has already put the binary it publishes in `dist`.
@@ -153,7 +153,6 @@ test("the installed package runs its binary with scripts disabled", () => {
     {
       cwd: staging,
       encoding: "utf8",
-      shell: process.platform === "win32",
     },
   ).trim();
 
@@ -173,7 +172,7 @@ test("the installed package runs its binary with scripts disabled", () => {
       "--registry=https://registry.npmjs.org/",
       join(staging, tarball),
     ],
-    { cwd: installed, shell: process.platform === "win32" },
+    { cwd: installed },
   );
   const pkg = join(installed, "node_modules", "@agent-ix", "ix-flow");
   accessSync(join(pkg, "dist", "native", platform, name), constants.X_OK);

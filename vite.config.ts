@@ -38,25 +38,23 @@ function nativeBinaries(): Plugin {
   return {
     name: "ix-flow-native-binaries",
     closeBundle() {
-      const name = (platform: string) =>
-        platform.startsWith("win32") ? "ix-flow.exe" : "ix-flow";
       const host = `${process.platform}-${process.arch}`;
       const sources = existsSync(here("./native"))
         ? readdirSync(here("./native")).map((platform) => ({
             platform,
-            path: here(`./native/${platform}/${name(platform)}`),
+            path: here(`./native/${platform}/ix-flow`),
           }))
         : [
             {
               platform: host,
-              path: `${cargoTarget}/release/${name(host)}`,
+              path: `${cargoTarget}/release/ix-flow`,
             },
           ];
       for (const { platform, path } of sources) {
         if (!existsSync(path)) continue;
         const directory = here(`./dist/native/${platform}`);
         mkdirSync(directory, { recursive: true });
-        const target = `${directory}/${name(platform)}`;
+        const target = `${directory}/ix-flow`;
         copyFileSync(path, target);
         chmodSync(target, 0o755);
       }
@@ -91,7 +89,7 @@ export default defineConfig({
     env: {
       IX_FLOW_BINARY:
         process.env.IX_FLOW_BINARY ??
-        `${cargoTarget}/release/ix-flow${process.platform === "win32" ? ".exe" : ""}`,
+        `${cargoTarget}/release/ix-flow`,
     },
     coverage: {
       provider: "v8",

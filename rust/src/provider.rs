@@ -125,17 +125,13 @@ impl Provider {
     fn command_path(&self) -> PathBuf {
         let command = &self.declaration.command;
         let path = Path::new(command);
-        let resolved = if path.is_absolute() {
+        if path.is_absolute() {
             path.to_owned()
         } else if command.contains(['/', '\\']) {
             self.skill_root.join(path)
         } else {
             path.to_owned()
-        };
-        // npm installs `.cmd` launchers, which only PATHEXT lookup finds.
-        #[cfg(windows)]
-        let resolved = which::which(&resolved).unwrap_or(resolved);
-        resolved
+        }
     }
 
     /// Asks the provider about `invariants` in one process.
