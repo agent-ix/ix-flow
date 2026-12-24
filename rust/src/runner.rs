@@ -453,7 +453,9 @@ impl Runner {
     pub fn status(&self, id: &str) -> Envelope {
         self.envelope(
             "status",
-            self.store.get(id).map(|i| Outcome::instance(i, Vec::new())),
+            self.store
+                .read(id, "id")
+                .map(|i| Outcome::instance(i, Vec::new())),
         )
     }
 
@@ -684,7 +686,7 @@ impl Runner {
     /// Returns the log.
     #[implements("FR-018-AC-1", "FR-018-AC-2")]
     pub fn history(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).map(|run| {
+        let outcome = self.store.read(id, "events").map(|run| {
             let data = run.get("events").cloned().map_or(Data::Absent, Data::Log);
             Outcome::new(data, run, Vec::new())
         });
@@ -694,7 +696,7 @@ impl Runner {
     /// Checks the hash chain.
     #[implements("FR-013-AC-2", "FR-013-AC-3")]
     pub fn verify(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).and_then(|run| {
+        let outcome = self.store.read(id, "events").and_then(|run| {
             let chain = match run.get("events") {
                 Some(Value::Array(events)) => verify_chain(events)?,
                 other => {
@@ -1198,18 +1200,20 @@ impl Runner {
         }
         let mut events = Vec::new();
         let mut prev = last_hash(&current, "t.events")?;
-        let from = transition.from.as_str();
+        // The phase as the run holds it: a module may have rewritten it.
+        let from = current.get("phase");
+        let target = Value::from(to);
         // No person reviewed a gate the definition asked one for.
         if mode == Some(GateMode::FullAuto) && transition.default_gate == GateMode::Hitl {
             let event = self.event(
                 self.now()?,
                 "gate.auto_acked",
-                json!({
-                    "transitionKey": key,
-                    "from": from,
-                    "to": to,
-                    "defaultGate": transition.default_gate,
-                }),
+                jsv::object(&[
+                    ("transitionKey", Some(&Value::from(key.as_str()))),
+                    ("from", from),
+                    ("to", Some(&target)),
+                    ("defaultGate", Some(&encode(&transition.default_gate)?)),
+                ]),
                 prev,
             )?;
             prev = Value::from(event.hash.as_str());
@@ -1218,7 +1222,7 @@ impl Runner {
         events.push(self.event(
             self.now()?,
             "phase.advanced",
-            json!({ "from": from, "to": to }),
+            jsv::object(&[("from", from), ("to", Some(&target))]),
             prev,
         )?);
         let saved = self.commit(&current, &events, next)?;

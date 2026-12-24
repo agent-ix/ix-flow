@@ -872,3 +872,57 @@ test("an inherited member name is refused as the released one refuses it", () =>
     ])
       sameAsReleased(name, { r: run }, args);
 }, 120_000);
+
+test("a ./host store that holds no run fails as the released one does", async () => {
+  trace("FR-023-AC-10");
+  for (const missing of [undefined, null]) {
+    const answers = async (Runner: typeof WorkflowCommandRunner) => {
+      const runner = new Runner({
+        cwd: directory(),
+        store: {
+          create: async () => {},
+          get: async () => missing as never,
+          appendAndSave: async () => {},
+        },
+      });
+      const results = [
+        await runner.status("r"),
+        await runner.history("r"),
+        await runner.verifyChain("r"),
+      ];
+      return JSON.parse(JSON.stringify(results));
+    };
+    const old = await answers(
+      TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
+    );
+    expect(await answers(WorkflowCommandRunner), String(missing)).toEqual(old);
+  }
+});
+
+test("a phase a module rewrites is recorded as the released one records it", () => {
+  trace("FR-023-AC-1", "FR-023-AC-6");
+  const advanced = (["released", "native"] as const).map((runner) => {
+    const cwd = directory();
+    scripted(
+      cwd,
+      'export const invariants = { g: ({ instance }) => { instance.phase = "elsewhere"; return true; } };\n',
+    );
+    skill(
+      cwd,
+      DEFINITION.replace(
+        "to: closed }",
+        "to: closed, invariants: [g], defaultGate: hitl }",
+      ),
+    );
+    command(runner, cwd, [...RUN, "--gate-mode", "full-auto"]);
+    command(runner, cwd, ["advance", "r", "closed"]);
+    return runFile(cwd).events.map(
+      (event: { kind: string; payload: unknown }) => [
+        event.kind,
+        event.payload,
+      ],
+    );
+  });
+  expect(advanced[1]).toEqual(advanced[0]);
+  expect(JSON.stringify(advanced[0])).toContain('"from":"elsewhere"');
+});

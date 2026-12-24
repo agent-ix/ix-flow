@@ -66,6 +66,14 @@ impl Peer for Parent {
 /// A host's own run store.
 struct HostStore(Rc<dyn Peer>);
 
+impl HostStore {
+    /// What the host's `get` returned; `None` when that was `undefined`.
+    fn fetch(&self, id: &str) -> Result<Option<Value>> {
+        let mut reply = self.0.call("store.get", json!({ "id": id }))?;
+        Ok(reply.as_object_mut().and_then(|reply| reply.remove("run")))
+    }
+}
+
 impl Runs for HostStore {
     fn create(&self, instance: &Instance) -> Result<()> {
         self.0
@@ -74,7 +82,14 @@ impl Runs for HostStore {
     }
 
     fn get(&self, id: &str) -> Result<Instance> {
-        self.0.call("store.get", json!({ "id": id })).map(Instance)
+        Ok(Instance(self.fetch(id)?.unwrap_or_default()))
+    }
+
+    #[implements("FR-023-AC-10")]
+    fn read(&self, id: &str, key: &str) -> Result<Instance> {
+        let run = self.fetch(id)?;
+        jsv::read(run.as_ref(), key)?;
+        Ok(Instance(run.unwrap_or_default()))
     }
 
     fn append_and_save(

@@ -159,6 +159,41 @@ transitions: []
     );
 }
 
+#[trace("FR-023-AC-8")]
+#[test]
+fn a_version_that_cannot_advance_still_refuses_a_stale_writer() {
+    let project = Project::new();
+    project.skill(
+        r#"
+name: w
+version: "1"
+initialPhase: open
+phases: [{ name: open }]
+transitions: []
+"#,
+    );
+    flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    let mut state = project.run_file("r");
+    state["stateVersion"] = json!(9_007_199_254_740_992_u64);
+    project.write("flows/instances/r.json", &state.to_string());
+    let last = state["events"][0]["hash"].clone();
+    let append = |hash: &str| {
+        json!({
+            "operation": "append", "stateDir": "flows", "id": "r",
+            "events": [{ "prevHash": last, "hash": hash }],
+            "state": state, "expectedVersion": state["stateVersion"],
+        })
+    };
+    assert_eq!(commit(&project, &append("first")), json!({ "ok": null }));
+    assert_eq!(
+        commit(&project, &append("second"))["error"]["code"],
+        "state_version_mismatch"
+    );
+    let run = project.run_file("r");
+    assert_eq!(run["events"].as_array().map(Vec::len), Some(2));
+    assert_eq!(run["stateVersion"], state["stateVersion"]);
+}
+
 #[trace("FR-023-AC-1", "FR-023-AC-7")]
 #[test]
 fn documents_the_typescript_runner_reads_are_read() {

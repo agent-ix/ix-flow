@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::error::{node_message, CoreError, ErrorCode, Result};
+use crate::event::GENESIS_HASH;
 use crate::instance::Instance;
 use crate::js::explain;
 use crate::json;
@@ -20,6 +21,11 @@ pub trait Runs {
     fn create(&self, instance: &Instance) -> Result<()>;
     /// Reads a run.
     fn get(&self, id: &str) -> Result<Instance>;
+    /// Reads a run whose `key` is read next. A host's store may return no run,
+    /// which fails here as reading `key` from it does.
+    fn read(&self, id: &str, _key: &str) -> Result<Instance> {
+        self.get(id)
+    }
     /// Appends `events` and replaces the run's state with `next`, if the
     /// stored version is still `expected`.
     ///
@@ -201,6 +207,20 @@ impl Store {
             return Err(conflict(id, expected, current.get("stateVersion")));
         }
         let mut log = jsv::elements(current.get("events"), "i.events")?;
+        let version = jsv::plus_one(expected);
+        // A version too large to advance cannot show that another writer got
+        // in first, so the new events must also chain onto the stored log.
+        if jsv::same(Some(&version), expected) {
+            if let Some(prev) = events.first().and_then(|event| event.get("prevHash")) {
+                let last = log
+                    .last()
+                    .and_then(|event| event.get("hash"))
+                    .filter(|hash| !hash.is_null());
+                if last.unwrap_or(&Value::from(GENESIS_HASH)) != prev {
+                    return Err(conflict(id, expected, current.get("stateVersion")));
+                }
+            }
+        }
         log.extend_from_slice(events);
         let mut run = jsv::spread(Some(&next.0));
         match id {
@@ -212,7 +232,7 @@ impl Store {
             }
         }
         run.insert("events".to_owned(), Value::Array(log));
-        run.insert("stateVersion".to_owned(), jsv::plus_one(expected));
+        run.insert("stateVersion".to_owned(), version);
         write_json(&self.instance_path(&name), &Value::Object(run))?;
         self.write_index()
     }

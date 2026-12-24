@@ -213,7 +213,8 @@ export class WorkflowCommandRunner {
         await options.store!.create(params["instance"]);
         return null;
       case "store.get":
-        return options.store!.get(params["id"]);
+        // Under a key, so that `undefined` stays apart from `null`.
+        return { run: await options.store!.get(params["id"]) };
       case "store.appendAndSave":
         await options.store!.appendAndSave(
           params["id"],
