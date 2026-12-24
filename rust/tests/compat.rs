@@ -327,7 +327,7 @@ fn an_interview_item_type_every_object_inherits_is_accepted() {
     ] {
         let project = Project::new();
         project.skill(&format!(
-            "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{{ name: a }}]\ninterviews:\n  i:\n    itemType: {name}\n    questions: [{{ key: k, prompt: p, type: text }}]\n"
+            "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{{ name: a }}]\ninterviews:\n  i:\n    itemType: {name}\n    questions: [{{ key: k, prompt: p, type: text, required: false }}]\n"
         ));
         let created = project.flow_json(&["run", "--path", "skill", "--id", "r"]);
         assert_eq!(created["ok"], true, "{name}: {created}");
