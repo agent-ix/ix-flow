@@ -610,8 +610,20 @@ function releasedRun(): ReturnType<typeof JSON.parse> {
  * released runner, the native runner's own from this one. The code, and what
  * the failure leaves, must not differ.
  */
-const UNSHAPED =
-  /(\\?"message\\?": ?\\?")(?:Cannot read properties of (?:undefined|null) \(reading '\w+'\)|Cannot convert undefined or null to object|[\w.]+ is not iterable|the run file holds no object (?:where one is needed|to read '\w+' from)|'\w+' in the run file is not a list)/g;
+const UNSHAPED = new RegExp(
+  `(\\\\?"message\\\\?": ?\\\\?")(?:${[
+    // The released runner's.
+    "Cannot read properties of (?:undefined|null) \\(reading '[^']+'\\)",
+    "Cannot convert undefined or null to object",
+    '[^"\\\\]+ is not (?:iterable|a function)(?: \\(cannot read property Symbol\\(Symbol\\.iterator\\)\\))?',
+    'The \\\\+"paths\\[\\d\\]\\\\+" argument must be of type string\\. Received [^"\\\\]+',
+    // The native runner's.
+    "the run file holds no object (?:where one is needed|to read '[^']+' from)",
+    "'\\w+' in the run file is not a list",
+    "'\\w+' of the run's skill path is not a string",
+  ].join("|")})`,
+  "g",
+);
 
 const unshaped = <T>(answers: T): T =>
   JSON.parse(JSON.stringify(answers).replace(UNSHAPED, "$1<why>"));
