@@ -90,7 +90,7 @@ and is covered in `matrix.md`.
 | [FR-020](./functional/FR-020-link-workflow-items.md)          | Link workflow items                        | Test         |
 | [FR-021](./functional/FR-021-optimistic-concurrency.md)       | Optimistic concurrency control             | Analysis     |
 | [FR-022](./functional/FR-022-external-invariant-providers.md) | External invariant providers               | Test         |
-| [FR-023](./functional/FR-023-native-runner.md)                 | Native runner                              | Test         |
+| [FR-023](./functional/FR-023-native-runner.md)                | Native runner                              | Test         |
 | [NFR-001](./nonfunctional/NFR-001-agent-readable-output.md)   | Agent-readable, deterministic output       | Test         |
 | [NFR-002](./nonfunctional/NFR-002-local-first.md)             | Local-first operation                      | Inspection   |
 | [NFR-003](./nonfunctional/NFR-003-tamper-evident-state.md)    | Auditable, tamper-evident state            | Analysis     |

@@ -12,22 +12,22 @@ The provider tests run the Node fixture `tests/fixtures/external-invariant-provi
 
 ## Commands
 
-| Command          | Arguments                  | Flags                                             |
-| ---------------- | -------------------------- | ------------------------------------------------- |
-| `run`            | `[flow]`                   | `--path --id --name --target* --gate-mode --gate*` |
-| `status`         | `<run-id>`                 |                                                   |
-| `resume`         | `<run-id>`                 |                                                   |
-| `progress`       | `<run-id>`                 |                                                   |
-| `advance`        | `<run-id> <phase>`         |                                                   |
-| `ack`            | `<run-id> <token>`         | `--reviewer --kind --note`                        |
-| `record-answers` | `<run-id> <interview-id>`  | `--answers` or `--answers-file`, `--merge`        |
-| `recipe`         | `<run-id> <name>`          |                                                   |
-| `add-item`       | `<run-id> <type>`          | `--item` or `--item-file`                         |
-| `update-item`    | `<run-id> <type> <item-id>` | `--patch` or `--patch-file`                      |
-| `link-items`     | `<run-id>`                 | `--link` or `--link-file`                         |
-| `verify`         | `<run-id>`                 |                                                   |
-| `history`        | `<run-id>`                 |                                                   |
-| `version`        |                            |                                                   |
+| Command          | Arguments                   | Flags                                              |
+| ---------------- | --------------------------- | -------------------------------------------------- |
+| `run`            | `[flow]`                    | `--path --id --name --target* --gate-mode --gate*` |
+| `status`         | `<run-id>`                  |                                                    |
+| `resume`         | `<run-id>`                  |                                                    |
+| `progress`       | `<run-id>`                  |                                                    |
+| `advance`        | `<run-id> <phase>`          |                                                    |
+| `ack`            | `<run-id> <token>`          | `--reviewer --kind --note`                         |
+| `record-answers` | `<run-id> <interview-id>`   | `--answers` or `--answers-file`, `--merge`         |
+| `recipe`         | `<run-id> <name>`           |                                                    |
+| `add-item`       | `<run-id> <type>`           | `--item` or `--item-file`                          |
+| `update-item`    | `<run-id> <type> <item-id>` | `--patch` or `--patch-file`                        |
+| `link-items`     | `<run-id>`                  | `--link` or `--link-file`                          |
+| `verify`         | `<run-id>`                  |                                                    |
+| `history`        | `<run-id>`                  |                                                    |
+| `version`        |                             |                                                    |
 
 Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 `--config-root` (default `~/.ix`), `--no-project-config`, `--version`, `-v`,
@@ -35,11 +35,11 @@ Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 
 ## Exit codes
 
-| Outcome                                      | Code |
-| -------------------------------------------- | ---- |
-| Success, help, version, deferred gate        | 0    |
-| `verify` on a broken chain                   | 0    |
-| Failed command, usage error                  | 1    |
+| Outcome                               | Code |
+| ------------------------------------- | ---- |
+| Success, help, version, deferred gate | 0    |
+| `verify` on a broken chain            | 0    |
+| Failed command, usage error           | 1    |
 
 ## Files written
 
@@ -52,8 +52,8 @@ Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 ## Schemas
 
 - Run file: `id, defName, defVersion, defHash, writerVersion, name, targets,
-  phase, gateConfig, openGates, satisfiedGates, items, links, artifacts,
-  openQuestions, events, stateVersion, skillPath?`.
+phase, gateConfig, openGates, satisfiedGates, items, links, artifacts,
+openQuestions, events, stateVersion, skillPath?`.
 - Event: `id, ts, actor{kind,id,ackToken?}, kind, payload, prevHash, hash`.
   `hash` is SHA-256 of the canonical JSON of the other fields.
 - Event kinds: `workflow.created`, `phase.advanced`, `gate.deferred`,
@@ -66,16 +66,16 @@ Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 
 Stated requirements that the frozen source does not meet as written:
 
-| Requirement | Behaviour of the frozen source                                                  | Native runner              |
-| ----------- | ------------------------------------------------------------------------------- | -------------------------- |
-| FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`       | same                       |
-| FR-009-AC-3 | `add-item` refuses a system-owned type even while it is empty; only a host seeds it | same |
-| FR-011-AC-4 | `--json` errors exit 0                                                          | exits 1                    |
-| FR-011      | `transitions_available` is always empty                                         | same                       |
-| FR-002      | the CLI reads no environment or config file for its settings                    | same                       |
-| FR-005-AC-4 | a `terminal` phase with outgoing transitions is accepted                        | same                       |
-| FR-021      | no writer lock: two processes can both pass the version check and lose a write  | lock held across the check |
-| FR-015-AC-2 | custom invariants load from `scripts/invariants.js`                             | not met, see below         |
+| Requirement    | Behaviour of the frozen source                                                      | Native runner              |
+| -------------- | ----------------------------------------------------------------------------------- | -------------------------- |
+| FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`              | same                       |
+| FR-009-AC-3    | `add-item` refuses a system-owned type even while it is empty; only a host seeds it | same                       |
+| FR-011-AC-4    | `--json` errors exit 0                                                              | exits 1                    |
+| FR-011         | `transitions_available` is always empty                                             | same                       |
+| FR-002         | the CLI reads no environment or config file for its settings                        | same                       |
+| FR-005-AC-4    | a `terminal` phase with outgoing transitions is accepted                            | same                       |
+| FR-021         | no writer lock: two processes can both pass the version check and lose a write      | lock held across the check |
+| FR-015-AC-2    | custom invariants load from `scripts/invariants.js`                                 | not met, see below         |
 
 Behaviour with no requirement before this record (inferred): `progress`,
 `--gate-mode`, `--gate`, `ack --kind` (accepted and ignored), the `resume`
