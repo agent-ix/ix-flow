@@ -113,7 +113,7 @@ fn yaml_scalars_load_as_typescript_loads_them() {
 
 #[trace("FR-012-AC-1")]
 #[test]
-fn a_deeply_nested_or_surrogate_run_is_read_and_listed() {
+fn a_deeply_nested_run_is_read_and_listed() {
     let project = copy_of("unreadable");
     project.write(
         "skill/SKILL.md",
@@ -123,7 +123,7 @@ fn a_deeply_nested_or_surrogate_run_is_read_and_listed() {
         "skill/workflows/w/def.yaml",
         "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n",
     );
-    for id in ["deep", "surrogate"] {
+    for id in ["deep"] {
         let path = format!("state/instances/{id}.json");
         let before = project.read(&path);
         let status = cli(
@@ -142,7 +142,7 @@ fn a_deeply_nested_or_surrogate_run_is_read_and_listed() {
         .iter()
         .filter_map(|entry| entry["id"].as_str())
         .collect();
-    assert_eq!(listed, ["deep", "new", "surrogate"]);
+    assert_eq!(listed, ["deep", "new"]);
 }
 
 #[trace("FR-012-AC-1")]
@@ -314,49 +314,4 @@ fn publishing_builds_every_platform_it_then_requires() {
     // A link against the macOS SDK would stop a Linux host building darwin.
     let lock = fs::read_to_string(repo().join("rust/Cargo.lock")).expect("Cargo.lock");
     assert!(!lock.contains("core-foundation-sys"));
-}
-
-#[trace("FR-023-AC-1")]
-#[test]
-fn an_interview_item_type_every_object_inherits_is_accepted() {
-    for name in [
-        "__defineGetter__",
-        "__defineSetter__",
-        "__lookupGetter__",
-        "__lookupSetter__",
-    ] {
-        let project = Project::new();
-        project.skill(&format!(
-            "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{{ name: a }}]\ninterviews:\n  i:\n    itemType: {name}\n    questions: [{{ key: k, prompt: p, type: text, required: false }}]\n"
-        ));
-        let created = project.flow_json(&["run", "--path", "skill", "--id", "r"]);
-        assert_eq!(created["ok"], true, "{name}: {created}");
-    }
-}
-
-#[trace("FR-023-AC-1")]
-#[test]
-fn an_emoji_in_a_string_of_items_keeps_both_surrogates() {
-    let project = copy_of("");
-    let mut run = stored(&project, "ts-run");
-    run["items"] = json!("\u{1F600}");
-    project.write("state/instances/ts-run.json", &run.to_string());
-    let added = cli(
-        &project.root(),
-        &[
-            "add-item",
-            "ts-run",
-            "note",
-            "--item",
-            r#"{"id":"n"}"#,
-            "--state-dir",
-            "state",
-            "--json",
-        ],
-    );
-    assert_eq!(added.code, 0, "{}", added.out);
-    let after = project.read("state/instances/ts-run.json");
-    for half in [r#""0": "\ud83d""#, r#""1": "\ude00""#] {
-        assert!(after.contains(half), "{half}: {after}");
-    }
 }

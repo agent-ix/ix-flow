@@ -113,17 +113,14 @@ JavaScript is used only where a JavaScript value has to be run:
 - `rust/js/invariants.mjs` imports a skill's `scripts/invariants.js`, composes
   the evaluators (caller, then built-in, then skill) and calls them;
   `rust/js/node-host.mjs` is the Node process the native program starts to do
-  that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary. The same process is asked for the words
-  the `yaml` library or `JSON.parse` has for a document that does not parse.
-  It loads only the `yaml` the package names; run directly, the program words
-  a YAML error itself.
+  that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary.
 - `src/native-host.ts` is the `./host` export: it holds a host's store, clock,
   ids, evaluators and batch providers.
 - `src/native-cli.ts` is the `.` export and the bin: the update offer, then the
   native program.
 - `src/binary.ts` finds `dist/native/<platform>-<arch>/` (`IX_FLOW_BINARY`
-  overrides it) and passes the native program the running Node, the package's
-  `yaml` library and the package version.
+  overrides it) and passes the native program the running Node and the package
+  version.
 
 The native program has three commands for the package, which read JSON on
 stdin: `__host` (one method of `WorkflowCommandRunner`), `__invariant` (one
@@ -154,34 +151,23 @@ As in the TypeScript runner:
 - A change to a run file whose stored `id` is not its file name is read from and
   written to the run that `id` names.
 - A run file is not checked against a schema. A missing or wrong-typed field
-  reads as it does in JavaScript: it is undefined, or the command that uses it
-  fails with the TypeScript runner's error, and what a command does not touch is
-  written back as it was.
+  reads as absent, or the command that uses it fails with `command_failed`, and
+  what a command does not touch is written back as it was.
 - `index.json` lists such a file with the fields it has; a file without an `id`
   collates as `undefined`. When an entry other than the first by file name has
   no string `id`, a write saves its run and then fails, leaving the index as it
   was.
-- A recipe, interview or item type named after a member every JavaScript object
-  inherits, such as `constructor`, `toString` or `__proto__`, and not declared
-  or held, fails with the TypeScript runner's error.
-- A `__proto__` key in `SKILL.md` or `def.yaml` is read. As there, it is not
-  part of the definition hash, and its entry in `itemSchemas`, `linkSchemas`,
-  `artifactTemplates`, `interviews`, `recipes` or a step's `answers` is left out
-  of the definition.
+- A `__proto__` key in `SKILL.md` or `def.yaml` is read like any other key and
+  is not part of the definition hash.
 
 Other differences:
 
-- Schema errors carry the issue list the TypeScript runner's `zod` prints. YAML
-  and JSON parse errors carry the JavaScript library's words, or the native
-  parser's where no Node can be run or JavaScript accepts the document.
-  A failure to read or write a run, a definition or a flag file is worded as
-  Node words it for `ENOENT`, `EACCES`, `EPERM`, `EEXIST`, `ENOTDIR`, `EISDIR`,
-  `ELOOP`, `ENAMETOOLONG`, `ENOTEMPTY`, `ENOSPC`, `EROFS`, `EBUSY`, `EIO`,
-  `ENFILE` and `EMFILE`; other codes keep the system's words, followed by the
-  call and the path. The writer lock is the native runner's own file, so a
-  failure to open it has no TypeScript counterpart.
+- Schema errors carry the issue list the TypeScript runner's `zod` prints. Other
+  errors, YAML, JSON and file failures included, are worded by the native
+  program.
 - Aliases in YAML are limited as the TypeScript library limits them.
-- A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
+- A lone surrogate is refused, in input, definitions and stored runs. A
+  surrogate pair, written as escapes or not, is read.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,
   `LC_MESSAGES` or `LANG`.
 - A program that embeds the Rust library needs a large stack to read documents

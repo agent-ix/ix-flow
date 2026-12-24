@@ -179,7 +179,7 @@ fn item_id_required<'a>(id: &str, item_type: &str, item: &'a Value) -> Result<&'
 
 /// `t.items[type] ?? []`, which may be anything but a missing value.
 fn items_of<'a>(run: &'a Instance, item_type: &str) -> Result<Cow<'a, Value>> {
-    let found = jsv::member(run.get("items"), item_type)?;
+    let found = jsv::read(run.get("items"), item_type)?;
     Ok(found
         .filter(|list| !list.is_null())
         .unwrap_or_else(|| Cow::Owned(Value::Array(Vec::new()))))
@@ -199,19 +199,19 @@ fn with_items(run: &Instance, item_type: &str, list: Vec<Value>) -> Instance {
     with(run, "items", Value::Object(items))
 }
 
-/// `(run.field ?? [])`, as the array `method` is called on.
-fn listed<'a>(run: &'a Instance, field: &str, callee: &str, method: &str) -> Result<&'a [Value]> {
+/// `(run.field ?? [])`.
+fn listed<'a>(run: &'a Instance, field: &str) -> Result<&'a [Value]> {
     match run.get(field) {
         None | Some(Value::Null) => Ok(&[]),
-        some => jsv::array(some, callee, method).map(Vec::as_slice),
+        some => jsv::array(some, field).map(Vec::as_slice),
     }
 }
 
 /// `[...run.field ?? []]`.
-fn copied(run: &Instance, field: &str, callee: &str) -> Result<Vec<Value>> {
+fn copied(run: &Instance, field: &str) -> Result<Vec<Value>> {
     match run.get(field) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        some => jsv::elements(some, callee),
+        some => jsv::elements(some, field),
     }
 }
 
@@ -244,19 +244,9 @@ fn gates_without(gates: &[Value], key: &str, unwanted: &str) -> Result<Vec<Value
     Ok(kept)
 }
 
-/// `run.events.at(-1)?.hash ?? GENESIS`; `callee` is how the released code
-/// names the log.
-fn last_hash(run: &Instance, callee: &str) -> Result<Value> {
-    let last = match run.get("events") {
-        Some(Value::Array(events)) => events.last().cloned(),
-        Some(Value::String(text)) => text.chars().last().map(|c| Value::from(c.to_string())),
-        other => {
-            jsv::read(other, "at")?;
-            return Err(CoreError::command_failed(format!(
-                "{callee}.at is not a function"
-            )));
-        }
-    };
+/// `run.events.at(-1)?.hash ?? GENESIS`.
+fn last_hash(run: &Instance) -> Result<Value> {
+    let last = jsv::elements(run.get("events"), "events")?.pop();
     Ok(jsv::prop(last.as_ref(), "hash")
         .map(Cow::into_owned)
         .filter(|hash| !hash.is_null())
@@ -500,7 +490,7 @@ impl Runner {
     #[implements("FR-006-AC-2", "FR-006-AC-3")]
     pub fn ack(&self, id: &str, input: &AckInput) -> Envelope {
         let outcome = self.mutate(id, "openGates", |current| {
-            let open = listed(current, "openGates", "(t.openGates ?? [])", "find")?;
+            let open = listed(current, "openGates")?;
             let Some(gate) = gate_with(open, "token", &input.token)? else {
                 return Err(CoreError::new(
                     ErrorCode::GateTokenInvalid,
@@ -520,7 +510,7 @@ impl Runner {
             ack.insert("acknowledgedAt".to_owned(), Value::from(self.now()?));
             let ack = Value::Object(ack);
             let rest = gates_without(open, "token", &input.token)?;
-            let mut done = copied(current, "satisfiedGates", "(t.satisfiedGates ?? [])")?;
+            let mut done = copied(current, "satisfiedGates")?;
             done.push(ack.clone());
             let next = with(current, "openGates", Value::Array(rest));
             let next = with(&next, "satisfiedGates", Value::Array(done));
@@ -578,7 +568,7 @@ impl Runner {
             }
             let existing = items_of(current, item_type)?;
             let new_id = item_id_required(id, item_type, item)?;
-            let existing = jsv::array(Some(existing.as_ref()), "r", "some")?;
+            let existing = jsv::array(Some(existing.as_ref()), "items")?;
             if existing.iter().any(|c| item_id(c) == Some(new_id)) {
                 return Err(CoreError::new(
                     ErrorCode::ItemAlreadyExists,
@@ -642,7 +632,7 @@ impl Runner {
             }
             let patch = require_object(patch, "patch")?;
             let existing = items_of(current, item_type)?;
-            let existing = jsv::array(Some(existing.as_ref()), "i", "findIndex")?;
+            let existing = jsv::array(Some(existing.as_ref()), "items")?;
             let Some(at) = existing.iter().position(|c| item_id(c) == Some(target)) else {
                 return Err(CoreError::new(
                     ErrorCode::ItemNotFound,
@@ -674,7 +664,7 @@ impl Runner {
     /// `null` with an empty payload.
     pub(crate) fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
         let outcome = self.mutate(id, "links", |current| {
-            let mut links = jsv::elements(current.get("links"), "t.links")?;
+            let mut links = jsv::elements(current.get("links"), "links")?;
             links.push(link.cloned().unwrap_or(Value::Null));
             let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
             let next = with(current, "links", Value::Array(links));
@@ -699,10 +689,9 @@ impl Runner {
         let outcome = self.store.read(id, "events").and_then(|run| {
             let chain = match run.get("events") {
                 Some(Value::Array(events)) => verify_chain(events)?,
-                other => {
-                    jsv::read(other, "entries")?;
+                _ => {
                     return Err(CoreError::command_failed(
-                        "e.entries is not a function or its return value is not iterable",
+                        "'events' in the run file is not a list",
                     ));
                 }
             };
@@ -854,17 +843,14 @@ impl Runner {
 
     /// Prefers the relative form, so a moved project still loads.
     fn skill_root(&self, reference: Option<&Value>) -> Result<PathBuf> {
-        let not_a_path = |argument: u8, value: Option<&Value>| {
-            CoreError::command_failed(format!(
-                "The \"paths[{argument}]\" argument must be of type string. Received {}",
-                jsv::received(value)
-            ))
+        let not_a_path = |field: &str| {
+            CoreError::command_failed(format!("'{field}' of the run's skill path is not a string"))
         };
         let relative = jsv::prop(reference, "relative");
         if let Some(parent) = &self.state_parent {
             if jsv::truthy(relative.as_deref()) {
                 let Some(Value::String(relative)) = relative.as_deref() else {
-                    return Err(not_a_path(1, relative.as_deref()));
+                    return Err(not_a_path("relative"));
                 };
                 let candidate = template::resolve(parent, Path::new(relative));
                 if candidate.exists() {
@@ -874,7 +860,7 @@ impl Runner {
         }
         match jsv::read(reference, "absolute")?.as_deref() {
             Some(Value::String(absolute)) => Ok(PathBuf::from(absolute)),
-            other => Err(not_a_path(0, other)),
+            _ => Err(not_a_path("absolute")),
         }
     }
 
@@ -906,7 +892,7 @@ impl Runner {
     ) -> Result<Outcome> {
         let current = self.store.read(id, key)?;
         let (next, kind, payload) = apply(&current)?;
-        let prev = last_hash(&current, "e.events")?;
+        let prev = last_hash(&current)?;
         let event = self.event(self.now()?, kind, payload, prev)?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next, "id")?;
@@ -1158,16 +1144,11 @@ impl Runner {
             Some(_) => None,
         };
         let satisfied = || -> Result<bool> {
-            let done = listed(
-                &current,
-                "satisfiedGates",
-                "(t.satisfiedGates ?? [])",
-                "find",
-            )?;
+            let done = listed(&current, "satisfiedGates")?;
             Ok(gate_with(done, "transitionKey", &key)?.is_some())
         };
         if mode == Some(GateMode::Hitl) && !satisfied()? {
-            let open = listed(&current, "openGates", "(t.openGates ?? [])", "find")?;
+            let open = listed(&current, "openGates")?;
             let (saved, events) = if gate_with(open, "transitionKey", &key)?.is_some() {
                 (current, Vec::new())
             } else {
@@ -1183,7 +1164,7 @@ impl Runner {
                 let gate = encode(&gate)?;
                 let mut gates = open.to_vec();
                 gates.push(gate.clone());
-                let prev = last_hash(&current, "t.events")?;
+                let prev = last_hash(&current)?;
                 let event = self.event(self.now()?, "gate.deferred", gate, prev)?;
                 let next = with(&current, "openGates", Value::Array(gates));
                 let events = vec![event];
@@ -1196,11 +1177,8 @@ impl Runner {
         }
 
         let mut next = with(&current, "phase", Value::from(to));
-        for (field, callee) in [
-            ("openGates", "(i.openGates ?? [])"),
-            ("satisfiedGates", "(i.satisfiedGates ?? [])"),
-        ] {
-            let gates = listed(&next, field, callee, "filter")?;
+        for field in ["openGates", "satisfiedGates"] {
+            let gates = listed(&next, field)?;
             let rest = gates_without(gates, "transitionKey", &key)?;
             next = with(&next, field, Value::Array(rest));
         }
@@ -1208,7 +1186,7 @@ impl Runner {
             next = with(&next, "artifacts", Value::Array(artifacts));
         }
         let mut events = Vec::new();
-        let mut prev = last_hash(&current, "t.events")?;
+        let mut prev = last_hash(&current)?;
         // The phase as the run holds it: a module may have rewritten it.
         let from = current.get("phase");
         let target = Value::from(to);
@@ -1301,15 +1279,10 @@ impl Runner {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(records)) => records.clone(),
             Some(Value::String(_)) => Vec::new(),
-            Some(other) => {
-                let kind = match other {
-                    Value::Bool(b) => format!("boolean {b}"),
-                    Value::Number(n) => format!("number {}", json::number(n)),
-                    _ => "object".to_owned(),
-                };
-                return Err(CoreError::command_failed(format!(
-                    "{kind} is not iterable (cannot read property Symbol(Symbol.iterator))"
-                )));
+            Some(_) => {
+                return Err(CoreError::command_failed(
+                    "'artifacts' in the run file is not a list",
+                ));
             }
         };
         let mut prior: IndexMap<String, ArtifactRecord> = recorded
@@ -1355,12 +1328,6 @@ impl Runner {
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
         let declared = def.interviews.as_ref();
-        if declared.is_some_and(|all| !all.contains_key(interview_id))
-            && jsv::inherited(interview_id).is_some()
-        {
-            // The inherited member is taken for an interview without questions.
-            return Err(CoreError::command_failed("e.questions is not iterable"));
-        }
         let interview = declared
             .and_then(|all| all.get(interview_id))
             .ok_or_else(|| {
@@ -1381,7 +1348,7 @@ impl Runner {
         validate_answers(interview, answers)?;
 
         let list = items_of(&current, item_type)?;
-        let list = jsv::array(Some(list.as_ref()), "o", "findIndex")?;
+        let list = jsv::array(Some(list.as_ref()), "items")?;
         let position = list.iter().position(|c| item_id(c) == Some(interview_id));
         let existing = position.and_then(|i| list[i].as_object());
         let answered_at = self.now()?;
@@ -1423,7 +1390,7 @@ impl Runner {
                 "itemId": interview_id,
                 "merge": merge,
             }),
-            last_hash(&current, "t.events")?,
+            last_hash(&current)?,
         )?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next, "id")?;
@@ -1454,12 +1421,6 @@ impl Runner {
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
         let declared = def.recipes.as_ref();
-        if declared.is_some_and(|all| !all.contains_key(name)) && jsv::inherited(name).is_some() {
-            // The inherited member is taken for a recipe without steps.
-            return Err(CoreError::command_failed(
-                "Cannot read properties of undefined (reading 'entries')",
-            ));
-        }
         let recipe = declared.and_then(|all| all.get(name)).ok_or_else(|| {
             let available: Vec<&String> = def.recipes.iter().flat_map(IndexMap::keys).collect();
             CoreError::new(

@@ -7,14 +7,6 @@
       "defVersion": "1",
       "phase": "open",
       "stateVersion": 1
-    },
-    {
-      "id": "surrogate",
-      "name": "w",
-      "defName": "w",
-      "defVersion": "1",
-      "phase": "open",
-      "stateVersion": 1
     }
   ]
 }

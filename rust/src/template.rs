@@ -287,7 +287,6 @@ pub fn render(
     let body = substitute(&raw, scope)
         .and_then(|body| rewrite_asset_paths(&body, &parent(&source_path), &parent(&target_path)))
         .map_err(render_failed)?;
-    let body = json::reveal(&body).into_owned();
     let content_hash = sha256_hex(body.as_bytes());
     let path = target_path.to_string_lossy().into_owned();
     if let Some(prior) = prior {

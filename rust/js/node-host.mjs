@@ -38,26 +38,6 @@ async function settle(path) {
   await new Promise((done) => setTimeout(done, 0));
 }
 
-/**
- * What the TypeScript runner's parser says about `text`, or null. The `yaml`
- * library is only the one the package names: a bare import would take whatever
- * the working directory holds.
- */
-async function explain({ kind, text }) {
-  let parse = JSON.parse;
-  if (kind === "yaml") {
-    if (!process.env.IX_FLOW_YAML) return null;
-    const yaml = await import(process.env.IX_FLOW_YAML);
-    parse = yaml.parse ?? yaml.default.parse;
-  }
-  try {
-    parse(text);
-    return null;
-  } catch (err) {
-    return String(err.message);
-  }
-}
-
 const { nonce, binary } = JSON.parse(await line());
 // Synchronous, so output is not lost when this process exits.
 process.stdout.write = (chunk) => {
@@ -80,8 +60,6 @@ for (let text = await line(); text !== null; text = await line()) {
         await settle(request.path);
       }
       reply = { ok: { module, names: Object.keys(modules[module]) } };
-    } else if (request.method === "explain") {
-      reply = { ok: await explain(request) };
     } else {
       const invariants = compose(binary, modules[request.module], {});
       reply = { ok: evaluate(invariants, request) };

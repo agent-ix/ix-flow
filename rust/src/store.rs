@@ -8,10 +8,9 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::error::{node_message, CoreError, ErrorCode, Result};
+use crate::error::{CoreError, ErrorCode, Result};
 use crate::event::GENESIS_HASH;
 use crate::instance::Instance;
-use crate::js::explain;
 use crate::json;
 use crate::jsv;
 
@@ -85,11 +84,11 @@ pub struct Store {
 }
 
 fn io_error(path: &Path, error: &std::io::Error) -> CoreError {
-    CoreError::command_failed(node_message(error, "open", path))
+    CoreError::command_failed(format!("{}: {error}", path.display()))
 }
 
 fn make_dir(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).map_err(|e| CoreError::command_failed(node_message(&e, "mkdir", path)))
+    fs::create_dir_all(path).map_err(|e| io_error(path, &e))
 }
 
 /// Refuses a run id that would name a file outside `instances/`.
@@ -138,11 +137,8 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        let parsed = json::parse_stored(&text).map_err(|e| {
-            CoreError::command_failed(
-                explain("json", &text).unwrap_or_else(|| format!("{}: {e}", path.display())),
-            )
-        })?;
+        let parsed = json::parse_stored(&text)
+            .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
         // A file holding `null`, `false`, `0` or `""` counts as no run.
         Ok(jsv::truthy(Some(&parsed)).then_some(Instance(parsed)))
     }
@@ -206,7 +202,7 @@ impl Store {
         if !jsv::same(current.get("stateVersion"), expected) {
             return Err(conflict(id, expected, current.get("stateVersion")));
         }
-        let mut log = jsv::elements(current.get("events"), "i.events")?;
+        let mut log = jsv::elements(current.get("events"), "events")?;
         let version = jsv::plus_one(expected);
         // A version too large to advance cannot show that another writer got
         // in first, so the new events must also chain onto the stored log.
@@ -294,9 +290,9 @@ fn sort_by_id(summaries: &mut [Value]) -> Result<()> {
         .skip(1)
         .find(|s| !s.get("id").is_some_and(Value::is_string))
     {
-        jsv::read(entry.get("id"), "localeCompare")?;
+        jsv::read(entry.get("id"), "id")?;
         return Err(CoreError::command_failed(
-            "e.id.localeCompare is not a function",
+            "a run file in the store has an id that is not a string",
         ));
     }
     let id = |s: &Value| jsv::string(s.get("id"));
@@ -351,8 +347,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .map_err(|e| io_error(&tmp, &e))
         .and_then(|()| {
             fs::rename(&tmp, path).map_err(|e| {
-                let from = node_message(&e, "rename", &tmp);
-                CoreError::command_failed(format!("{from} -> '{}'", path.display()))
+                CoreError::command_failed(format!(
+                    "rename '{}' -> '{}': {e}",
+                    tmp.display(),
+                    path.display()
+                ))
             })
         });
     written.inspect_err(|_| {

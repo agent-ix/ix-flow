@@ -596,81 +596,49 @@ fn key(value: Value, repr: &Repr, seen: &mut HashSet<String>) -> Parsed<String> 
     Ok(key)
 }
 
-static SURROGATE_ESCAPE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"\\u([dD][89a-fA-F][0-9a-fA-F]{2})"));
-static RESERVED_ESCAPE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"\\U0010([dD][89a-fA-F][0-9a-fA-F]{2}|[eE]000)"));
-static MARKED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(
-        r"\\U0010[eE]000\\U0010([dD][89a-fA-F][0-9a-fA-F]{2}|[eE]000)|\\U0010([dD][89a-fA-F][0-9a-fA-F]{2})",
-    )
-});
-
-/// The scanner refuses a `\u` surrogate escape, so each is respelled as the
-/// escape of its sentinel; `true` when anything was respelled.
-fn respell(text: &str) -> (String, bool) {
-    if !SURROGATE_ESCAPE.is_match(text) && !RESERVED_ESCAPE.is_match(text) {
-        return (text.to_owned(), false);
-    }
-    let marked = RESERVED_ESCAPE.replace_all(text, r"\U0010E000\U0010${1}");
-    let respelled = SURROGATE_ESCAPE.replace_all(&marked, r"\U0010${1}");
-    (respelled.into_owned(), true)
+/// The UTF-16 unit of a `\u` escape at the start of `chars`.
+fn escaped_unit(chars: &[char]) -> Option<u16> {
+    let digits = chars.strip_prefix(&['\\', 'u'])?.get(..4)?;
+    u16::from_str_radix(&digits.iter().collect::<String>(), 16).ok()
 }
 
-/// Restores respelled text where the scanner read it literally, and joins the
-/// two halves of a surrogate pair.
-fn restore(value: &mut Value, respelled: bool) {
-    let fix = |text: &str| -> String {
-        let literal = if respelled {
-            MARKED
-                .replace_all(text, |found: &regex::Captures<'_>| match found.get(1) {
-                    Some(genuine) => format!(r"\U0010{}", genuine.as_str()),
-                    None => format!(r"\u{}", &found[2]),
-                })
-                .into_owned()
-        } else {
-            text.to_owned()
-        };
-        join_pairs(&literal)
-    };
-    match value {
-        Value::String(s) => *s = fix(s),
-        Value::Array(items) => items.iter_mut().for_each(|v| restore(v, respelled)),
-        Value::Object(map) => {
-            *map = std::mem::take(map)
-                .into_iter()
-                .map(|(k, mut v)| {
-                    restore(&mut v, respelled);
-                    (fix(&k), v)
-                })
-                .collect();
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
+/// The character a surrogate pair of escapes at the start of `chars` spells.
+fn escaped_pair(chars: &[char]) -> Option<char> {
+    let high = escaped_unit(chars)?;
+    let low = escaped_unit(chars.get(6..)?)?;
+    let whole = char::decode_utf16([high, low]).next()?.ok()?;
+    (whole.len_utf16() == 2).then_some(whole)
 }
 
-fn join_pairs(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == json::ESCAPE {
-            out.push(c);
-            out.extend(chars.next());
-            continue;
-        }
-        let joined = json::surrogate(c).and_then(|high| {
-            let low = json::surrogate(*chars.peek()?)?;
-            char::decode_utf16([high, low]).next()?.ok()
-        });
-        match joined {
-            Some(whole) => {
-                chars.next();
-                out.push_str(&json::shield(&whole.to_string()));
+/// The scanner refuses a `\u` surrogate escape, so each pair of them in the
+/// double-quoted scalar it stopped at, which opens at `at`, is rewritten as the
+/// one character it spells. `None` when that scalar holds no pair.
+fn join_escaped_pairs(text: &str, at: usize) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: String = chars.get(..=at)?.iter().collect();
+    let mut index = at + 1;
+    let mut joined = false;
+    while let Some(rest) = chars.get(index..).filter(|r| !r.is_empty()) {
+        let taken = match (rest.first(), escaped_pair(rest)) {
+            (Some('"'), _) => break,
+            (_, Some(whole)) => {
+                joined = true;
+                out.push_str(&format!("\\U{:08X}", u32::from(whole)));
+                12
             }
-            None => out.push(c),
-        }
+            (Some('\\'), None) => {
+                out.extend(rest.iter().take(2));
+                2
+            }
+            _ => {
+                out.extend(rest.first());
+                1
+            }
+        };
+        index += taken;
     }
-    out
+    out.extend(chars.get(index..).into_iter().flatten());
+    joined.then_some(out)
 }
 
 /// The scanner refuses a tab straight after a mapping colon. A space before the
@@ -711,8 +679,9 @@ fn document(builder: &mut Builder<'_>) -> Parsed<Value> {
 #[implements("FR-023-AC-1")]
 pub(crate) fn parse(text: &str) -> Parsed<Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let (mut text, respelled) = respell(&json::shield(text));
-    // Each retry mends one colon, so the tabs bound the retries.
+    let mut text = text.to_owned();
+    // Each retry mends one colon, so the tabs bound those retries; each other
+    // one leaves fewer escaped pairs.
     let mut retries = text.matches(":\t").count();
     loop {
         let mut builder = Builder {
@@ -725,23 +694,23 @@ pub(crate) fn parse(text: &str) -> Parsed<Value> {
             failed: None,
         };
         let read = document(&mut builder);
-        let mended = builder
-            .failed
-            .as_ref()
-            .filter(|e| {
-                retries > 0
-                    && e.info()
-                        .contains("must be followed by a valid YAML whitespace")
-            })
-            .and_then(|e| space_after_colon(&text, e.marker().index()));
+        let mended = builder.failed.as_ref().and_then(|e| {
+            let at = e.marker().index();
+            if e.info()
+                .contains("must be followed by a valid YAML whitespace")
+            {
+                retries = retries.checked_sub(1)?;
+                space_after_colon(&text, at)
+            } else if e.info().contains("invalid Unicode character escape code") {
+                join_escaped_pairs(&text, at)
+            } else {
+                None
+            }
+        });
         if let Some(mended) = mended {
             text = mended;
-            retries -= 1;
             continue;
         }
-        return read.map(|mut value| {
-            restore(&mut value, respelled);
-            value
-        });
+        return read;
     }
 }
