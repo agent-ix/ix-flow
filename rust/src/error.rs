@@ -11,6 +11,14 @@ macro_rules! error_codes {
         }
 
         impl ErrorCode {
+            /// The code a wire spelling names.
+            pub fn parse(text: &str) -> Option<Self> {
+                match text {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
             /// The wire spelling.
             pub fn as_str(self) -> &'static str {
                 match self {
@@ -55,6 +63,8 @@ error_codes! {
     SkillFormatInvalid => "skill_format_invalid",
     SkillInvariantProviderConflict => "skill_invariant_provider_conflict",
     SkillNotFound => "skill_not_found",
+    SkillScriptInvalidShape => "skill_script_invalid_shape",
+    SkillScriptLoadFailed => "skill_script_load_failed",
     SkillScriptUnsupported => "skill_script_unsupported",
     StateVersionMismatch => "state_version_mismatch",
     SystemOwnedItemHostRequired => "system_owned_item_host_required",

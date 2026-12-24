@@ -219,8 +219,13 @@ impl Provider {
                 json!({ "command": shown, "status": status.code() }),
             ));
         }
-        let raw: Value = serde_json::from_slice(&stdout)
-            .map_err(|_| malformed("External invariant provider stdout is not one JSON result."))?;
+        let raw: Value = std::str::from_utf8(&stdout)
+            .ok()
+            .and_then(|text| json::parse_stored(text).ok())
+            .ok_or(())
+            .map_err(|()| {
+                malformed("External invariant provider stdout is not one JSON result.")
+            })?;
         if let Some(observed) = raw.get("protocol").and_then(Value::as_str) {
             if observed != self.declaration.result_protocol {
                 return Err(CoreError::new(

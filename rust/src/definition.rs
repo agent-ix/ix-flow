@@ -230,7 +230,12 @@ pub enum RecipeStep {
         #[serde(rename = "type")]
         item_type: String,
         /// The item.
-        item: Value,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        item: Option<Value>,
     },
     /// `update-item`
     UpdateItem {
@@ -241,12 +246,22 @@ pub enum RecipeStep {
         #[serde(rename = "itemId")]
         item_id: String,
         /// Fields to overwrite.
-        patch: Value,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        patch: Option<Value>,
     },
     /// `link-items`
     LinkItems {
         /// The link.
-        link: Value,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        link: Option<Value>,
     },
     /// `record-answers`
     RecordAnswers {
@@ -414,23 +429,17 @@ fn validate(def: &Definition) -> Result<(), String> {
     let mut phases = HashSet::new();
     for phase in &def.phases {
         non_empty(&phase.name, "phase.name")?;
-        if !phases.insert(phase.name.as_str()) {
-            return Err(format!("duplicate phase: {}", phase.name));
-        }
+        phases.insert(phase.name.as_str());
     }
     if !phases.contains(def.initial_phase.as_str()) {
         return Err("initialPhase must reference a declared phase".to_owned());
     }
-    let mut keys = HashSet::new();
     for transition in &def.transitions {
         if !phases.contains(transition.from.as_str()) {
             return Err("transition.from must reference a declared phase".to_owned());
         }
         if !phases.contains(transition.to.as_str()) {
             return Err("transition.to must reference a declared phase".to_owned());
-        }
-        if !keys.insert(transition.key()) {
-            return Err(format!("duplicate transition: {}", transition.key()));
         }
         for invariant in &transition.invariants {
             non_empty(invariant, "invariant")?;

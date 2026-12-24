@@ -280,12 +280,12 @@ fn items_and_links_follow_ownership_rules() {
     );
     let linked = project.flow_json(&["link-items", "r", "--link", r#"{"from":"n","to":"m"}"#]);
     assert_eq!(linked["data"]["links"], json!([{"from":"n","to":"m"}]));
-    assert_eq!(
-        code(&["link-items", "r", "--link", "5"]),
-        "json_object_required"
-    );
+    // The TypeScript runner records whatever value is given as a link.
+    let linked = project.flow_json(&["link-items", "r", "--link", "5"]);
+    assert_eq!(linked["data"]["links"][1], json!(5));
 
     let runner = Runner::new(project.root(), "flows".as_ref()).with_actor(Actor {
+        extra: serde_json::Map::new(),
         kind: ActorKind::Service,
         id: "host".to_owned(),
         ack_token: None,
@@ -308,7 +308,7 @@ fn items_and_links_follow_ownership_rules() {
 fn malformed_command_lines_change_nothing() {
     let project = started(GATED);
     let before = project.read("flows/instances/r.json");
-    let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    let deep = format!("{}{}", "[".repeat(2001), "]".repeat(2001));
     for args in [
         &["advance", "r", "review", "--force"][..],
         &["advance", "r", "review", "extra"],

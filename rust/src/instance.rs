@@ -9,8 +9,10 @@ use crate::event::Event;
 
 /// Something a run is about.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TargetRef {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Target class; the CLI records `file`.
     pub kind: String,
     /// The reference itself.
@@ -20,8 +22,11 @@ pub struct TargetRef {
 
 /// An open human gate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Gate {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Token `ack` takes.
     pub token: String,
     /// `<from>-><to>`.
@@ -38,8 +43,11 @@ pub struct Gate {
 
 /// An acknowledged gate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct GateAck {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Token that was acknowledged.
     pub token: String,
     /// `<from>-><to>`.
@@ -63,8 +71,10 @@ pub struct GateAck {
 
 /// Where the skill of a path-mode run is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SkillPathRef {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Path under the parent of the state directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relative: Option<String>,
@@ -74,8 +84,11 @@ pub struct SkillPathRef {
 
 /// A run file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Instance {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Run id.
     pub id: String,
     /// Definition name.

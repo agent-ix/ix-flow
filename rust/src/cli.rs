@@ -109,6 +109,7 @@ fn parse(argv: Vec<OsString>) -> Result<Args, CliError> {
         .into_iter()
         .map(|a| {
             a.into_string()
+                .map(|a| json::shield(&a).into_owned())
                 .map_err(|_| usage("arguments must be valid UTF-8"))
         })
         .collect::<Result<Vec<_>, _>>()?
@@ -246,7 +247,7 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
                 .map_or(("workflow_error", "workflow command failed"), |e| {
                     (e.code, e.message.as_str())
                 });
-            say!(io.err, "{name}: {message}");
+            say!(io.err, "{name}: {}", json::reveal(message));
             return Ok(code);
         }
     };
@@ -283,7 +284,7 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
                 "follow-up ({}.{}): {}",
                 followup.interview_id,
                 followup.question_key,
-                followup.prompt
+                json::reveal(&followup.prompt)
             );
         }
     }
@@ -351,6 +352,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<u8, CliError> {
                     .all("target")
                     .iter()
                     .map(|r| TargetRef {
+                        extra: serde_json::Map::new(),
                         kind: "file".to_owned(),
                         reference: r.clone(),
                     })
@@ -410,7 +412,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<u8, CliError> {
         other => return Err(usage(format!("unknown command {other}"))),
     };
     let code = emit(io, &envelope, json_output)?;
-    if command == "resume" && !json_output && envelope.ok() {
+    if command == "resume" && !json_output {
         say!(
             io.out,
             "\nResume this run with the current agent harness, then use ix-flow advance/ack as instructed by the workflow."
@@ -442,8 +444,10 @@ pub fn run(
     }
 }
 
-/// Runs the command line of this process.
-pub fn main_from_env() -> u8 {
+/// Room for the deepest document [`json::MAX_DEPTH`] allows.
+const STACK_BYTES: usize = 256 * 1024 * 1024;
+
+fn process() -> u8 {
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(e) => {
@@ -451,11 +455,32 @@ pub fn main_from_env() -> u8 {
             return 1;
         }
     };
-    run(
-        std::env::args_os().skip(1).collect(),
-        cwd,
-        std::env::home_dir(),
-        &mut std::io::stdout(),
-        &mut std::io::stderr(),
-    )
+    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let hidden = argv
+        .first()
+        .and_then(|command| command.to_str())
+        .and_then(|command| crate::host::run(command, &cwd));
+    hidden.unwrap_or_else(|| {
+        run(
+            argv,
+            cwd,
+            std::env::home_dir(),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )
+    })
+}
+
+/// Runs the command line of this process.
+pub fn main_from_env() -> u8 {
+    let started = std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(process);
+    match started.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        _ => {
+            say!(std::io::stderr(), "the command could not run to the end");
+            1
+        }
+    }
 }

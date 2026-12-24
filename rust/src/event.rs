@@ -24,8 +24,11 @@ pub enum ActorKind {
 
 /// The actor recorded on an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Actor {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// Actor class.
     pub kind: ActorKind,
     /// Actor identifier.
@@ -37,8 +40,11 @@ pub struct Actor {
 
 /// One entry of a run's log.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct Event {
+    /// Fields outside the schema, kept as they were.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     /// `evt_<uuid>`.
     pub id: String,
     /// RFC 3339 instant with milliseconds.
@@ -66,6 +72,7 @@ impl Event {
         prev_hash: String,
     ) -> Self {
         let mut event = Self {
+            extra: serde_json::Map::new(),
             id,
             ts,
             actor,
@@ -85,17 +92,21 @@ impl Event {
         if let Some(token) = &self.actor.ack_token {
             actor["ackToken"] = Value::from(token.as_str());
         }
-        sha256_hex(
-            canonical(&json!({
-                "id": self.id,
-                "ts": self.ts,
-                "actor": actor,
-                "kind": self.kind,
-                "payload": self.payload,
-                "prevHash": self.prev_hash,
-            }))
-            .as_bytes(),
-        )
+        for (key, value) in &self.actor.extra {
+            actor[key.as_str()] = value.clone();
+        }
+        let mut content = json!({
+            "id": self.id,
+            "ts": self.ts,
+            "actor": actor,
+            "kind": self.kind,
+            "payload": self.payload,
+            "prevHash": self.prev_hash,
+        });
+        for (key, value) in &self.extra {
+            content[key.as_str()] = value.clone();
+        }
+        sha256_hex(canonical(&content).as_bytes())
     }
 }
 

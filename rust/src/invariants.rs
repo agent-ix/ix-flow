@@ -53,42 +53,11 @@ pub struct Context<'a> {
 /// A condition supplied by the host program.
 pub type Evaluator = Box<dyn Fn(&Context<'_>) -> Verdict>;
 
-/// The conditions available without an external provider.
+/// Conditions a Rust host supplies, which win over every other of their name.
 #[derive(Default)]
 pub struct Evaluators {
     host: BTreeMap<String, Evaluator>,
 }
-
-#[derive(Clone, Copy)]
-enum Core {
-    Acyclic,
-    NoOpenQuestions,
-    InterviewComplete,
-}
-
-fn core(name: &str) -> Option<Core> {
-    match name {
-        "acyclic" => Some(Core::Acyclic),
-        "no_open_questions" => Some(Core::NoOpenQuestions),
-        "interview.complete" => Some(Core::InterviewComplete),
-        _ => None,
-    }
-}
-
-/// An evaluator found for a reference.
-#[derive(Clone, Copy)]
-pub enum Resolved<'a> {
-    /// Built in.
-    #[doc(hidden)]
-    Core(CoreInvariant),
-    /// Supplied by the host.
-    #[doc(hidden)]
-    Host(&'a Evaluator),
-}
-
-/// Opaque handle of a built-in condition.
-#[derive(Clone, Copy)]
-pub struct CoreInvariant(Core);
 
 impl Evaluators {
     /// Adds or replaces a host condition.
@@ -96,80 +65,73 @@ impl Evaluators {
         self.host.insert(name.into(), evaluator);
     }
 
-    /// Finds the evaluator for `reference`: the whole reference first, then
-    /// its name; a host evaluator wins over a built-in of the same key.
-    #[implements("FR-015-AC-1", "FR-015-AC-3")]
-    pub fn resolve(&self, reference: &str) -> Option<Resolved<'_>> {
-        let name = reference.split(':').next().unwrap_or(reference);
-        [reference, name].into_iter().find_map(|key| {
-            self.host
-                .get(key)
-                .map(Resolved::Host)
-                .or_else(|| core(key).map(|c| Resolved::Core(CoreInvariant(c))))
-        })
+    pub(crate) fn host(&self, key: &str) -> Option<&Evaluator> {
+        self.host.get(key)
     }
+}
 
-    /// Runs a resolved evaluator.
-    pub fn run(&self, resolved: Resolved<'_>, context: &Context<'_>) -> Verdict {
-        match resolved {
-            Resolved::Host(evaluator) => evaluator(context),
-            Resolved::Core(CoreInvariant(Core::Acyclic)) => acyclic(context.instance),
-            Resolved::Core(CoreInvariant(Core::NoOpenQuestions)) => {
-                no_open_questions(context.instance)
-            }
-            Resolved::Core(CoreInvariant(Core::InterviewComplete)) => {
-                self.interview_complete(context)
-            }
+/// What a built-in condition concluded.
+pub(crate) enum Built {
+    Verdict(Verdict),
+    /// The named custom invariant decides.
+    Delegate(String),
+    /// The condition could not be evaluated.
+    Broken(&'static str),
+}
+
+/// The names of the built-in conditions.
+pub(crate) fn built_in(name: &str) -> Option<&'static str> {
+    ["acyclic", "no_open_questions", "interview.complete"]
+        .into_iter()
+        .find(|known| *known == name)
+}
+
+/// Runs the built-in condition `name`.
+#[implements("FR-015-AC-1", "FR-015-AC-3")]
+pub(crate) fn run_built_in(name: &str, context: &Context<'_>) -> Built {
+    match name {
+        "acyclic" if context.instance.links.iter().any(Value::is_null) => {
+            Built::Broken("a link is null")
         }
+        "acyclic" => Built::Verdict(acyclic(context.instance)),
+        "no_open_questions" => Built::Verdict(no_open_questions(context.instance)),
+        _ => interview_complete(context),
     }
+}
 
-    #[implements("FR-007-AC-2", "FR-015-AC-4")]
-    fn interview_complete(&self, context: &Context<'_>) -> Verdict {
-        let arg = context.arg;
-        if arg.is_empty() {
-            return Err(Failure::new(
-                "invariant_interview_unknown",
-                json!({ "reason": "argument required: interview.complete:<interviewId>" }),
-            ));
-        }
-        let Some(interview) = context
-            .definition
-            .interviews
-            .as_ref()
-            .and_then(|all| all.get(arg))
-        else {
-            return Err(Failure::new(
-                "invariant_interview_unknown",
-                json!({ "interviewId": arg }),
-            ));
-        };
-        let Some(answers) = answers_of(context.instance, &interview.item_type, arg) else {
-            return Err(Failure::new(
-                "invariant_interview_no_answers",
-                json!({ "interviewId": arg, "itemType": interview.item_type }),
-            ));
-        };
-        if let Some(custom) = interview
-            .completeness_rule
-            .strip_prefix("custom_invariant:")
-        {
-            // Delegating to itself would never return.
-            let resolved = (!custom.starts_with("interview.complete"))
-                .then(|| {
-                    self.host
-                        .get(custom)
-                        .map(Resolved::Host)
-                        .or_else(|| core(custom).map(|c| Resolved::Core(CoreInvariant(c))))
-                })
-                .flatten();
-            return match resolved {
-                Some(resolved) => self.run(resolved, context),
-                None => Err(Failure::new(
-                    "invariant_custom_unknown",
-                    json!({ "interviewId": arg, "customInvariant": custom }),
-                )),
-            };
-        }
+#[implements("FR-007-AC-2", "FR-015-AC-4")]
+fn interview_complete(context: &Context<'_>) -> Built {
+    let arg = context.arg;
+    if arg.is_empty() {
+        return Built::Verdict(Err(Failure::new(
+            "invariant_interview_unknown",
+            json!({ "reason": "argument required: interview.complete:<interviewId>" }),
+        )));
+    }
+    let Some(interview) = context
+        .definition
+        .interviews
+        .as_ref()
+        .and_then(|all| all.get(arg))
+    else {
+        return Built::Verdict(Err(Failure::new(
+            "invariant_interview_unknown",
+            json!({ "interviewId": arg }),
+        )));
+    };
+    let Some(answers) = answers_of(context.instance, &interview.item_type, arg) else {
+        return Built::Verdict(Err(Failure::new(
+            "invariant_interview_no_answers",
+            json!({ "interviewId": arg, "itemType": interview.item_type }),
+        )));
+    };
+    if let Some(custom) = interview
+        .completeness_rule
+        .strip_prefix("custom_invariant:")
+    {
+        return Built::Delegate(custom.to_owned());
+    }
+    Built::Verdict(
         completeness(interview, &answers).map_err(|(missing, observed, required)| {
             Failure::new(
                 "invariant_interview_incomplete",
@@ -181,8 +143,8 @@ impl Evaluators {
                     "required": required,
                 }),
             )
-        })
-    }
+        }),
+    )
 }
 
 fn no_open_questions(instance: &Instance) -> Verdict {

@@ -88,7 +88,6 @@ fn invalid_definitions_are_refused() {
         ("initialPhase: open", "initialPhase: gone"),
         ("to: closed }", "to: gone }"),
         ("to: closed }", "to: closed, extra: 1 }"),
-        ("to: closed }", "to: closed }, { from: open, to: closed }"),
         ("version: \"1\"", "version: 1.0"),
         (
             "version: \"1\"",
@@ -97,10 +96,6 @@ fn invalid_definitions_are_refused() {
         (
             "version: \"1\"",
             "version: \"1\"\nrecipes: { a: { steps: [{ command: shell, run: ls }] } }",
-        ),
-        (
-            "version: \"1\"",
-            "version: \"1\"\nrecipes: { a: { steps: [{ command: add-item, type: t }] } }",
         ),
         (
             "transitions: [{ from: open, to: closed }]",
@@ -132,18 +127,16 @@ fn invalid_definitions_are_refused() {
     );
 }
 
-#[trace("FR-023-AC-6", "FR-016-AC-7")]
+#[trace("FR-016-AC-7")]
 #[test]
-fn a_skill_with_a_javascript_invariant_module_is_refused() {
-    for name in ["invariants.js", "invariants.py"] {
-        let project = Project::new();
-        project.skill(PLAIN);
-        project.write(&format!("skill/scripts/{name}"), "\n");
-        assert_eq!(
-            create(&project)["error"]["code"],
-            "skill_script_unsupported"
-        );
-    }
+fn a_skill_with_a_python_invariant_module_is_refused() {
+    let project = Project::new();
+    project.skill(PLAIN);
+    project.write("skill/scripts/invariants.py", "\n");
+    assert_eq!(
+        create(&project)["error"]["code"],
+        "skill_script_unsupported"
+    );
 }
 
 #[trace("FR-015-AC-1", "FR-015-AC-3", "FR-015-AC-4")]

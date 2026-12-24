@@ -1,6 +1,7 @@
 //! The workflow operations behind the commands.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 use ix_trace_rs::implements;
@@ -14,11 +15,14 @@ use crate::envelope::{
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::event::{verify_chain, Actor, ActorKind, Event, GENESIS_HASH};
 use crate::instance::{Gate, GateAck, Instance, SkillPathRef, TargetRef};
-use crate::invariants::{follow_ups, validate_answers, Context, Evaluators, Verdict};
+use crate::invariants::{
+    built_in, follow_ups, run_built_in, validate_answers, Built, Context, Evaluator, Evaluators,
+    Failure, Verdict,
+};
+use crate::js::{NodeHost, Peer};
 use crate::json;
-use crate::provider::Provider;
-use crate::skill::{load_skill, Workflow};
-use crate::store::Store;
+use crate::skill::{load_skill_with, Workflow};
+use crate::store::{Runs, Store};
 use crate::template::{self, ArtifactRecord, Roots, Scope};
 
 /// Version of this program.
@@ -90,14 +94,29 @@ type Mutation = (Instance, &'static str, Value);
 
 /// Runs workflow operations against one state directory.
 pub struct Runner {
-    store: Store,
-    state_parent: PathBuf,
+    store: Box<dyn Runs>,
+    /// Where relative skill paths and artifacts are rooted; unknown for a
+    /// host's own store.
+    state_parent: Option<PathBuf>,
     cwd: PathBuf,
     actor: Actor,
     evaluators: Evaluators,
     registry: IndexMap<String, (String, Workflow)>,
-    clock: Box<dyn Fn() -> String>,
-    ids: Box<dyn Fn() -> String>,
+    clock: Source,
+    ids: Source,
+    js: Rc<dyn Peer>,
+    /// Names of the conditions a JavaScript caller supplies.
+    caller: Vec<String>,
+}
+
+/// A supplier of instants or ids, which a host may replace.
+pub type Source = Box<dyn Fn() -> Result<String>>;
+
+/// The evaluator that owns a reference.
+enum Found<'a> {
+    Host(&'a Evaluator),
+    Core(&'static str),
+    Script(Rc<dyn Peer>, Option<u64>),
 }
 
 /// The current instant as an RFC 3339 string with milliseconds.
@@ -149,6 +168,48 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| CoreError::command_failed(e.to_string()))
 }
 
+/// The definition as a JavaScript evaluator sees it.
+fn shown_definition(pinned: &Pinned) -> Result<Value> {
+    let mut definition = encode(&pinned.def)?;
+    definition["contentHash"] = Value::from(pinned.content_hash.as_str());
+    Ok(definition)
+}
+
+/// Takes the changes an evaluator made to the run it was shown.
+fn adopt(instance: &mut Instance, reply: &Value) -> Result<()> {
+    if let Some(changed) = reply.get("instance") {
+        *instance = json::typed(changed.clone()).map_err(CoreError::command_failed)?;
+    }
+    Ok(())
+}
+
+/// `null` passes; an object refuses; anything else holds the gate.
+fn verdict(failure: Option<&Value>) -> Result<Verdict> {
+    let unreadable = || CoreError::command_failed("unreadable invariant result");
+    match failure {
+        Some(Value::Null) => Ok(Ok(())),
+        Some(Value::Object(failure)) => {
+            let text = |key: &str| {
+                failure
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(unreadable)
+            };
+            Ok(Err(Failure {
+                code: text("code")?,
+                message: text("message")?,
+                details: failure
+                    .get("details")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default(),
+            }))
+        }
+        _ => Err(unreadable()),
+    }
+}
+
 #[implements("FR-023-AC-3")]
 fn gate_config(pinned: &Pinned, input: &CreateInput) -> Result<IndexMap<String, GateMode>> {
     let mut config: IndexMap<String, GateMode> = pinned
@@ -181,18 +242,21 @@ impl Runner {
         let root = template::resolve(&cwd, state_dir);
         let state_parent = root.parent().map_or_else(|| root.clone(), Path::to_owned);
         Self {
-            store: Store::new(root),
-            state_parent,
+            store: Box::new(Store::new(root)),
+            state_parent: Some(state_parent),
             cwd,
             actor: Actor {
                 kind: ActorKind::Agent,
                 id: "ix-flow".to_owned(),
                 ack_token: None,
+                extra: Map::new(),
             },
             evaluators: Evaluators::default(),
             registry: IndexMap::new(),
-            clock: Box::new(now),
-            ids: Box::new(|| uuid::Uuid::new_v4().to_string()),
+            clock: Box::new(|| Ok(now())),
+            ids: Box::new(|| Ok(uuid::Uuid::new_v4().to_string())),
+            js: Rc::new(NodeHost::default()),
+            caller: Vec::new(),
         }
     }
 
@@ -210,13 +274,24 @@ impl Runner {
     }
 
     /// Fixes the clock and id source, for reproducible runs.
-    pub fn with_sources(
-        mut self,
-        clock: Box<dyn Fn() -> String>,
-        ids: Box<dyn Fn() -> String>,
-    ) -> Self {
+    pub fn with_sources(mut self, clock: Source, ids: Source) -> Self {
         self.clock = clock;
         self.ids = ids;
+        self
+    }
+
+    /// Keeps runs in `store` instead of the state directory.
+    pub fn with_store(mut self, store: Box<dyn Runs>) -> Self {
+        self.store = store;
+        self.state_parent = None;
+        self
+    }
+
+    /// Asks `js` for JavaScript conditions; `caller` names those it holds
+    /// itself, which win over built-ins and skills.
+    pub(crate) fn with_peer(mut self, js: Rc<dyn Peer>, caller: Vec<String>) -> Self {
+        self.js = js;
+        self.caller = caller;
         self
     }
 
@@ -242,15 +317,23 @@ impl Runner {
         Ok(())
     }
 
-    fn event(&self, ts: String, kind: &str, payload: Value, prev: String) -> Event {
-        Event::new(
-            format!("evt_{}", (self.ids)()),
+    fn now(&self) -> Result<String> {
+        (self.clock)()
+    }
+
+    fn new_id(&self) -> Result<String> {
+        (self.ids)()
+    }
+
+    fn event(&self, ts: String, kind: &str, payload: Value, prev: String) -> Result<Event> {
+        Ok(Event::new(
+            format!("evt_{}", self.new_id()?),
             ts,
             self.actor.clone(),
             kind,
             payload,
             prev,
-        )
+        ))
     }
 
     /// Creates a run at the definition's initial phase.
@@ -315,6 +398,7 @@ impl Runner {
                 ));
             };
             let ack = GateAck {
+                extra: Map::new(),
                 token: gate.token,
                 transition_key: gate.transition_key,
                 from: gate.from,
@@ -326,7 +410,7 @@ impl Runner {
                     .clone()
                     .unwrap_or_else(|| self.actor.id.clone()),
                 note: input.note.clone().filter(|n| !n.is_empty()),
-                acknowledged_at: (self.clock)(),
+                acknowledged_at: self.now()?,
             };
             let payload = encode(&ack)?;
             next.open_gates = Some(rest);
@@ -459,11 +543,17 @@ impl Runner {
     /// Records a link.
     #[implements("FR-020-AC-1")]
     pub fn link_items(&self, id: &str, link: &Value) -> Envelope {
+        self.link(id, Some(link))
+    }
+
+    /// A recipe step may name no link, which the TypeScript runner records as
+    /// `null` with an empty payload.
+    fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
         let outcome = self.mutate(id, |current| {
-            require_object(link, "link")?;
             let mut next = current.clone();
-            next.links.push(link.clone());
-            Ok((next, "items.linked", json!({ "link": link })))
+            next.links.push(link.cloned().unwrap_or(Value::Null));
+            let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
+            Ok((next, "items.linked", payload))
         });
         self.envelope("link-items", outcome)
     }
@@ -497,14 +587,18 @@ impl Runner {
         let (workflow, skill_root) = self.resolve_for_create(input)?;
         let def = &workflow.pinned.def;
         let gate_config = gate_config(&workflow.pinned, input)?;
-        let id = input.id.clone().unwrap_or_else(|| (self.ids)());
+        let id = match &input.id {
+            Some(id) => id.clone(),
+            None => self.new_id()?,
+        };
         let created = self.event(
-            (self.clock)(),
+            self.now()?,
             "workflow.created",
             json!({ "definitionName": def.name }),
             GENESIS_HASH.to_owned(),
-        );
+        )?;
         let instance = Instance {
+            extra: Map::new(),
             id,
             def_name: def.name.clone(),
             def_version: def.version.clone(),
@@ -549,7 +643,7 @@ impl Runner {
             return Ok((workflow.clone(), None));
         };
         let root = template::resolve(&self.cwd, skill);
-        let mut workflows = load_skill(&root)?;
+        let mut workflows = load_skill_with(&root, &self.js)?;
         let shown = root.to_string_lossy().into_owned();
         if workflows.is_empty() {
             return Err(CoreError::new(
@@ -589,7 +683,7 @@ impl Runner {
     #[implements("FR-003-AC-5")]
     fn resolve(&self, instance: &Instance) -> Result<Workflow> {
         let found = match &instance.skill_path {
-            Some(reference) => load_skill(&self.skill_root(reference))?
+            Some(reference) => load_skill_with(&self.skill_root(reference), &self.js)?
                 .into_iter()
                 .find(|w| w.pinned.def.name == instance.def_name),
             None => self
@@ -613,12 +707,14 @@ impl Runner {
 
     #[implements("FR-003-AC-4")]
     fn record_skill_path(&self, absolute: &Path) -> SkillPathRef {
-        let relative = absolute
-            .strip_prefix(&self.state_parent)
-            .ok()
+        let relative = self
+            .state_parent
+            .as_ref()
+            .and_then(|parent| absolute.strip_prefix(parent).ok())
             .filter(|r| !r.as_os_str().is_empty())
             .map(|r| r.to_string_lossy().into_owned());
         SkillPathRef {
+            extra: Map::new(),
             relative,
             absolute: absolute.to_string_lossy().into_owned(),
         }
@@ -626,8 +722,9 @@ impl Runner {
 
     /// Prefers the relative form, so a moved project still loads.
     fn skill_root(&self, reference: &SkillPathRef) -> PathBuf {
-        if let Some(relative) = reference.relative.as_deref().filter(|r| !r.is_empty()) {
-            let candidate = template::resolve(&self.state_parent, Path::new(relative));
+        let relative = reference.relative.as_deref().filter(|r| !r.is_empty());
+        if let (Some(relative), Some(parent)) = (relative, &self.state_parent) {
+            let candidate = template::resolve(parent, Path::new(relative));
             if candidate.exists() {
                 return candidate;
             }
@@ -649,25 +746,160 @@ impl Runner {
     ) -> Result<Outcome> {
         let current = self.store.get(id)?;
         let (next, kind, payload) = apply(&current)?;
-        let event = self.event((self.clock)(), kind, payload, last_hash(&current));
+        let event = self.event(self.now()?, kind, payload, last_hash(&current))?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next)?;
         Ok(Outcome::instance(saved, events))
+    }
+
+    /// The evaluator registered under exactly `key`: a host's, then a
+    /// caller's, then a built-in, then the skill's.
+    fn find(&self, workflow: &Workflow, key: &str) -> Option<Found<'_>> {
+        let module = workflow.script.as_ref();
+        if let Some(evaluator) = self.evaluators.host(key) {
+            return Some(Found::Host(evaluator));
+        }
+        if self.caller.iter().any(|name| name == key) {
+            return Some(Found::Script(
+                Rc::clone(&self.js),
+                module.map(|script| script.module),
+            ));
+        }
+        if let Some(name) = built_in(key) {
+            return Some(Found::Core(name));
+        }
+        module
+            .filter(|script| script.names.iter().any(|name| name == key))
+            .map(|script| Found::Script(Rc::clone(&script.peer), Some(script.module)))
+    }
+
+    /// The evaluator of a reference: of the whole reference, else of its name.
+    #[implements("FR-015-AC-2", "FR-015-AC-3")]
+    fn owner(&self, workflow: &Workflow, reference: &str) -> Option<Found<'_>> {
+        let name = reference.split(':').next().unwrap_or(reference);
+        self.find(workflow, reference)
+            .or_else(|| self.find(workflow, name))
+    }
+
+    fn evaluate(
+        &self,
+        workflow: &Workflow,
+        found: Found<'_>,
+        reference: &str,
+        transition: &Transition,
+        arg: &str,
+        instance: &mut Instance,
+    ) -> Result<Verdict> {
+        let def = &workflow.pinned.def;
+        let context = Context {
+            definition: def,
+            instance,
+            arg,
+        };
+        match found {
+            Found::Host(evaluator) => Ok(evaluator(&context)),
+            Found::Core(name) => match run_built_in(name, &context) {
+                Built::Verdict(verdict) => Ok(verdict),
+                Built::Broken(why) => Err(CoreError::command_failed(why)),
+                Built::Delegate(custom) => match self.find(workflow, &custom) {
+                    None => Ok(Err(Failure::new(
+                        "invariant_custom_unknown",
+                        json!({ "interviewId": arg, "customInvariant": custom }),
+                    ))),
+                    Some(Found::Core("interview.complete")) => Err(CoreError::command_failed(
+                        "Maximum call stack size exceeded",
+                    )),
+                    Some(next) => {
+                        let none = Transition {
+                            from: String::new(),
+                            to: String::new(),
+                            invariants: Vec::new(),
+                            default_gate: GateMode::Auto,
+                        };
+                        self.evaluate(workflow, next, &custom, &none, arg, instance)
+                    }
+                },
+            },
+            Found::Script(peer, module) => {
+                let reply = peer.call(
+                    "evaluate",
+                    json!({
+                        "module": module,
+                        "reference": reference,
+                        "definition": shown_definition(&workflow.pinned)?,
+                        "instance": encode(instance)?,
+                        "transition": encode(transition)?,
+                        "arg": arg,
+                    }),
+                )?;
+                adopt(instance, &reply)?;
+                verdict(reply.get("failure"))
+            }
+        }
+    }
+
+    /// The verdicts of a batch provider on `batch`, in order.
+    fn ask(
+        &self,
+        workflow: &Workflow,
+        transition: &Transition,
+        instance: &mut Instance,
+        batch: &[String],
+    ) -> Result<Vec<Verdict>> {
+        if let Some(provider) = &workflow.provider {
+            return provider.evaluate(instance, &transition.key(), batch, &self.now()?);
+        }
+        let Some(host) = &workflow.batch else {
+            return Ok(Vec::new());
+        };
+        let reply = host.peer.call(
+            "batch",
+            json!({
+                "provider": host.provider,
+                "module": workflow.script.as_ref().map(|s| s.module),
+                "definition": shown_definition(&workflow.pinned)?,
+                "instance": encode(instance)?,
+                "transition": encode(transition)?,
+                "evaluatedAt": self.now()?,
+                "references": batch,
+            }),
+        )?;
+        adopt(instance, &reply)?;
+        reply["failures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|failure| verdict(Some(failure)))
+            .collect()
+    }
+
+    fn owned_by_provider(&self, workflow: &Workflow, reference: &str) -> Result<bool> {
+        if let Some(provider) = &workflow.provider {
+            return Ok(provider.owns(reference));
+        }
+        let Some(host) = &workflow.batch else {
+            return Ok(false);
+        };
+        let reply = host.peer.call(
+            "owns",
+            json!({ "provider": host.provider, "reference": reference }),
+        )?;
+        Ok(reply.as_bool() == Some(true))
     }
 
     #[implements("FR-005-AC-1", "FR-005-AC-2", "FR-005-AC-3")]
     fn check_transition<'a>(
         &self,
         workflow: &'a Workflow,
-        instance: &Instance,
+        instance: &mut Instance,
         to: &str,
     ) -> Result<&'a Transition> {
         let def = &workflow.pinned.def;
-        let (id, from) = (&instance.id, &instance.phase);
+        let (id, from) = (instance.id.clone(), instance.phase.clone());
         let transition = def
             .transitions
             .iter()
-            .find(|t| &t.from == from && t.to == to)
+            .find(|t| t.from == from && t.to == to)
             .ok_or_else(|| {
                 CoreError::new(
                     ErrorCode::TransitionNotFound,
@@ -679,14 +911,10 @@ impl Runner {
         // Every reference needs an owner before anything is evaluated or run.
         let mut batch: Vec<String> = Vec::new();
         for reference in &transition.invariants {
-            if self.evaluators.resolve(reference).is_some() {
+            if self.owner(workflow, reference).is_some() {
                 continue;
             }
-            if !workflow
-                .provider
-                .as_ref()
-                .is_some_and(|p| p.owns(reference))
-            {
+            if !self.owned_by_provider(workflow, reference)? {
                 return Err(CoreError::new(
                     ErrorCode::TransitionInvariantUnregistered,
                     format!(
@@ -702,25 +930,13 @@ impl Runner {
 
         let mut external: Option<Vec<Verdict>> = None;
         for reference in &transition.invariants {
-            let verdict = if let Some(resolved) = self.evaluators.resolve(reference) {
+            let judged = if let Some(found) = self.owner(workflow, reference) {
                 let arg = reference.split_once(':').map_or("", |(_, arg)| arg);
-                self.evaluators.run(
-                    resolved,
-                    &Context {
-                        definition: def,
-                        instance,
-                        arg,
-                    },
-                )
+                self.evaluate(workflow, found, reference, transition, arg, instance)?
             } else {
                 let verdicts = match &external {
                     Some(verdicts) => verdicts,
-                    None => external.insert(self.ask(
-                        workflow.provider.as_ref(),
-                        instance,
-                        &transition.key(),
-                        &batch,
-                    )?),
+                    None => external.insert(self.ask(workflow, transition, instance, &batch)?),
                 };
                 batch
                     .iter()
@@ -735,7 +951,7 @@ impl Runner {
                         )
                     })?
             };
-            if let Err(failure) = verdict {
+            if let Err(failure) = judged {
                 return Err(CoreError::new(
                     ErrorCode::TransitionInvariantFailed,
                     format!(
@@ -756,24 +972,11 @@ impl Runner {
         Ok(transition)
     }
 
-    fn ask(
-        &self,
-        provider: Option<&Provider>,
-        instance: &Instance,
-        key: &str,
-        batch: &[String],
-    ) -> Result<Vec<Verdict>> {
-        match provider {
-            Some(provider) => provider.evaluate(instance, key, batch, &(self.clock)()),
-            None => Ok(Vec::new()),
-        }
-    }
-
     #[implements("FR-006-AC-1", "FR-006-AC-4", "FR-023-AC-3")]
     fn try_advance(&self, id: &str, to: &str) -> Result<Outcome> {
-        let current = self.store.get(id)?;
+        let mut current = self.store.get(id)?;
         let workflow = self.resolve(&current)?;
-        let transition = self.check_transition(&workflow, &current, to)?;
+        let transition = self.check_transition(&workflow, &mut current, to)?;
         let key = transition.key();
         let mode = current
             .gate_config
@@ -791,19 +994,20 @@ impl Runner {
                 (current, Vec::new())
             } else {
                 let gate = Gate {
-                    token: format!("ack_{}", (self.ids)()),
+                    extra: Map::new(),
+                    token: format!("ack_{}", self.new_id()?),
                     transition_key: key.clone(),
                     from: transition.from.clone(),
                     to: transition.to.clone(),
                     kind: key,
-                    issued_at: (self.clock)(),
+                    issued_at: self.now()?,
                 };
                 let event = self.event(
-                    (self.clock)(),
+                    self.now()?,
                     "gate.deferred",
                     encode(&gate)?,
                     last_hash(&current),
-                );
+                )?;
                 let mut next = current.clone();
                 next.open_gates.get_or_insert_with(Vec::new).push(gate);
                 let events = vec![event];
@@ -829,7 +1033,7 @@ impl Runner {
         // No person reviewed a gate the definition asked one for.
         if mode == GateMode::FullAuto && transition.default_gate == GateMode::Hitl {
             let event = self.event(
-                (self.clock)(),
+                self.now()?,
                 "gate.auto_acked",
                 json!({
                     "transitionKey": key,
@@ -838,16 +1042,16 @@ impl Runner {
                     "defaultGate": transition.default_gate,
                 }),
                 prev,
-            );
+            )?;
             prev = event.hash.clone();
             events.push(event);
         }
         events.push(self.event(
-            (self.clock)(),
+            self.now()?,
             "phase.advanced",
             json!({ "from": current.phase, "to": to }),
             prev,
-        ));
+        )?);
         let saved = self.commit(&current, &events, next)?;
         let followups = follow_ups(&workflow.pinned.def, &saved);
         let mut outcome = Outcome::instance(saved, events);
@@ -889,8 +1093,8 @@ impl Runner {
                 "defName": advanced.def_name,
             }),
             items: template::index_items(&advanced.items),
-            now: (self.clock)(),
-            uuid: (self.ids)(),
+            now: self.now()?,
+            uuid: self.new_id()?,
         };
         // Records that do not have the record shape are dropped.
         let mut prior: IndexMap<String, ArtifactRecord> = advanced
@@ -901,7 +1105,7 @@ impl Runner {
             .collect();
         let roots = Roots {
             skill: &skill,
-            project: &self.state_parent,
+            project: self.state_parent.as_deref().unwrap_or(&self.cwd),
         };
         let mut records = Vec::new();
         for (template_id, definition) in eligible {
@@ -962,7 +1166,7 @@ impl Runner {
         let existing = position
             .and_then(|i| current.items.get(item_type)?.get(i))
             .and_then(Value::as_object);
-        let answered_at = (self.clock)();
+        let answered_at = self.now()?;
         let mut item = match existing {
             Some(existing) if merge => existing.clone(),
             _ => Map::new(),
@@ -1002,7 +1206,7 @@ impl Runner {
                 "merge": merge,
             }),
             last_hash(&current),
-        );
+        )?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next)?;
         Ok(Outcome::instance(saved, events))
@@ -1011,13 +1215,20 @@ impl Runner {
     fn run_step(&self, id: &str, step: &RecipeStep) -> Envelope {
         match step {
             RecipeStep::Advance { to } => self.advance(id, to),
-            RecipeStep::AddItem { item_type, item } => self.add_item(id, item_type, item),
+            RecipeStep::AddItem { item_type, item } => {
+                self.add_item(id, item_type, item.as_ref().unwrap_or(&Value::Null))
+            }
             RecipeStep::UpdateItem {
                 item_type,
                 item_id,
                 patch,
-            } => self.update_item(id, item_type, item_id, patch),
-            RecipeStep::LinkItems { link } => self.link_items(id, link),
+            } => self.update_item(
+                id,
+                item_type,
+                item_id,
+                patch.as_ref().unwrap_or(&Value::Null),
+            ),
+            RecipeStep::LinkItems { link } => self.link(id, link.as_ref()),
             RecipeStep::RecordAnswers {
                 interview_id,
                 answers,

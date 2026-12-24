@@ -1,14 +1,15 @@
 //! The on-disk skill: `SKILL.md` plus `workflows/<name>/def.yaml`.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use ix_trace_rs::implements;
 use serde_json::{json, Value};
 
 use crate::definition::{parse_definition, Pinned};
 use crate::error::{CoreError, ErrorCode, Result};
+use crate::js::{NodeHost, Peer};
 use crate::provider::{read_declaration, Provider};
 use crate::yaml;
 
@@ -19,6 +20,41 @@ pub struct Workflow {
     pub pinned: Pinned,
     /// The skill's external invariant provider.
     pub provider: Option<Provider>,
+    /// JavaScript conditions of the skill or plugin.
+    pub(crate) script: Option<Script>,
+    /// A host's batch provider.
+    pub(crate) batch: Option<Batch>,
+}
+
+/// Conditions that live in a JavaScript module.
+#[derive(Clone)]
+pub(crate) struct Script {
+    pub(crate) peer: Rc<dyn Peer>,
+    pub(crate) module: u64,
+    pub(crate) names: Vec<String>,
+}
+
+/// A batch provider object held by a JavaScript host.
+#[derive(Clone)]
+pub(crate) struct Batch {
+    pub(crate) peer: Rc<dyn Peer>,
+    pub(crate) provider: u64,
+}
+
+impl std::fmt::Debug for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Script")
+            .field("names", &self.names)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Batch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Batch")
+            .field("provider", &self.provider)
+            .finish()
+    }
 }
 
 fn path_error(code: ErrorCode, message: impl Into<String>, path: &Path) -> CoreError {
@@ -29,19 +65,16 @@ fn format_error(message: impl Into<String>, path: &Path) -> CoreError {
     path_error(ErrorCode::SkillFormatInvalid, message, path)
 }
 
-/// The text between a first line `---` and the next line `---`.
+/// The text between a leading `---` and the next line that starts with it.
 fn frontmatter_text(document: &str) -> Option<&str> {
-    let rest = document
-        .strip_prefix("---\n")
-        .or_else(|| document.strip_prefix("---\r\n"))?;
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            return rest.get(..offset);
-        }
-        offset += line.len();
-    }
-    None
+    let rest = document.strip_prefix("---")?;
+    let end = rest.find("\n---")?;
+    let text = rest.get(..=end)?;
+    Some(
+        text.strip_prefix("\r\n")
+            .or_else(|| text.strip_prefix('\n'))
+            .unwrap_or(text),
+    )
 }
 
 #[implements("FR-016-AC-5")]
@@ -111,12 +144,12 @@ fn entry_names(directory: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Refuses invariant scripts no native program can load.
-#[implements("FR-016-AC-7", "FR-022-AC-3", "FR-023-AC-6")]
-fn check_scripts(root: &Path, has_provider: bool) -> Result<()> {
+/// Loads `scripts/invariants.js` when it is the skill's condition provider.
+#[implements("FR-015-AC-2", "FR-016-AC-7", "FR-022-AC-3", "FR-023-AC-6")]
+fn load_scripts(root: &Path, has_provider: bool, js: &Rc<dyn Peer>) -> Result<Option<Script>> {
     let scripts = root.join("scripts");
     if !scripts.is_dir() {
-        return Ok(());
+        return Ok(None);
     }
     let files: Vec<String> = entry_names(&scripts)?
         .into_iter()
@@ -142,7 +175,7 @@ fn check_scripts(root: &Path, has_provider: bool) -> Result<()> {
     }
     let module = scripts.join("invariants.js");
     if !module.exists() {
-        return Ok(());
+        return Ok(None);
     }
     if has_provider {
         return Err(path_error(
@@ -151,16 +184,39 @@ fn check_scripts(root: &Path, has_provider: bool) -> Result<()> {
             &module,
         ));
     }
-    Err(CoreError::new(
-        ErrorCode::SkillScriptUnsupported,
-        "This runner cannot load scripts/invariants.js. Declare an external invariant provider (metadata.ix-flow-invariant-provider).",
-        json!({ "files": ["invariants.js"], "path": scripts.to_string_lossy() }),
-    ))
+    let path = module.to_string_lossy().into_owned();
+    let loaded = js
+        .call("load", json!({ "path": path }))
+        .map_err(|e| match e.code {
+            ErrorCode::CommandFailed => path_error(
+                ErrorCode::SkillScriptLoadFailed,
+                format!("Failed to load {path}: {}", e.message),
+                &module,
+            ),
+            _ => e,
+        })?;
+    let names = loaded["names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    Ok(Some(Script {
+        peer: Rc::clone(js),
+        module: loaded["module"].as_u64().unwrap_or_default(),
+        names,
+    }))
 }
 
 /// Loads every workflow of the skill at `root`, an absolute path.
 #[implements("FR-016-AC-1", "FR-016-AC-2", "FR-016-AC-3", "FR-016-AC-4")]
 pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
+    let js: Rc<dyn Peer> = Rc::new(NodeHost::default());
+    load_skill_with(root, &js)
+}
+
+/// [`load_skill`], asking `js` for the skill's JavaScript conditions.
+pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Workflow>> {
     if !root.is_dir() {
         return Err(path_error(
             ErrorCode::SkillNotFound,
@@ -214,7 +270,7 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
     })?;
     let directory = workflow_directory(root, relative, &skill_md)?;
     let provider = read_declaration(metadata, root, &skill_md)?;
-    check_scripts(root, provider.is_some())?;
+    let script = load_scripts(root, provider.is_some(), js)?;
 
     let escapes = |path: &Path| {
         format_error(
@@ -237,7 +293,6 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
     }
 
     let mut workflows = Vec::new();
-    let mut names = HashSet::new();
     for workflow_dir in workflow_dirs {
         let path = workflow_dir.join("def.yaml");
         if !path.exists() {
@@ -267,15 +322,11 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
                 )
             })
         })?;
-        if !names.insert(pinned.def.name.clone()) {
-            return Err(format_error(
-                format!("Skill declares workflow '{}' twice", pinned.def.name),
-                &path,
-            ));
-        }
         workflows.push(Workflow {
             pinned,
             provider: provider.clone(),
+            script: script.clone(),
+            batch: None,
         });
     }
     Ok(workflows)

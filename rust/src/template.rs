@@ -286,11 +286,12 @@ pub fn render(
             }),
         )
     })?;
-    let raw = String::from_utf8(raw).map_err(|e| render_failed(e.to_string()))?;
+    let raw = String::from_utf8_lossy(&raw).into_owned();
     let parent = |p: &Path| p.parent().map(Path::to_owned).unwrap_or_default();
     let body = substitute(&raw, scope)
         .and_then(|body| rewrite_asset_paths(&body, &parent(&source_path), &parent(&target_path)))
         .map_err(render_failed)?;
+    let body = json::reveal(&body).into_owned();
     let content_hash = sha256_hex(body.as_bytes());
     let path = target_path.to_string_lossy().into_owned();
     if let Some(prior) = prior {

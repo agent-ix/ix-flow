@@ -13,6 +13,61 @@ use crate::event::Event;
 use crate::instance::{Instance, Summary};
 use crate::json;
 
+/// Where runs live: the local files, or a host's own store.
+pub trait Runs {
+    /// Writes a new run; an existing id is refused.
+    fn create(&self, instance: &Instance) -> Result<()>;
+    /// Reads a run.
+    fn get(&self, id: &str) -> Result<Instance>;
+    /// Appends `events` and replaces the run's state with `next`, if the
+    /// stored version is still `expected`.
+    fn append_and_save(
+        &self,
+        id: &str,
+        events: &[Event],
+        next: Instance,
+        expected: u64,
+    ) -> Result<()>;
+}
+
+impl Runs for Store {
+    fn create(&self, instance: &Instance) -> Result<()> {
+        Store::create(self, instance)
+    }
+
+    fn get(&self, id: &str) -> Result<Instance> {
+        Store::get(self, id)
+    }
+
+    fn append_and_save(
+        &self,
+        id: &str,
+        events: &[Event],
+        next: Instance,
+        expected: u64,
+    ) -> Result<()> {
+        Store::append_and_save(self, id, events, next, expected)
+    }
+}
+
+/// The order `String.prototype.localeCompare` gives in the TypeScript runner,
+/// for the locale of the environment.
+fn collator() -> Option<icu_collator::CollatorBorrowed<'static>> {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+        .unwrap_or_default();
+    let tag = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .replace('_', "-");
+    let preferences = icu_locale_core::Locale::try_from_str(&tag)
+        .map(|locale| (&locale).into())
+        .unwrap_or_default();
+    icu_collator::Collator::try_new(preferences, Default::default()).ok()
+}
+
 /// The local run store.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -69,7 +124,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        let instance: Instance = serde_json::from_str(&text)
+        let instance: Instance = json::parse_stored(&text)
             .map_err(|e| e.to_string())
             .and_then(json::typed)
             .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
@@ -139,7 +194,7 @@ impl Store {
     /// The entries of the current index; those that do not read are dropped.
     fn listed(&self) -> Vec<Summary> {
         let text = fs::read_to_string(self.root.join("index.json")).unwrap_or_default();
-        let index: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let index = json::parse_stored(&text).unwrap_or_default();
         index["instances"]
             .as_array()
             .into_iter()
@@ -171,7 +226,10 @@ impl Store {
                 Err(_) => summaries.extend(listed.iter().find(|s| s.id == id).cloned()),
             }
         }
-        summaries.sort_by(|a, b| a.id.cmp(&b.id));
+        match collator() {
+            Some(order) => summaries.sort_by(|a, b| order.compare(&a.id, &b.id)),
+            None => summaries.sort_by(|a, b| a.id.cmp(&b.id)),
+        }
         write_json(
             &self.root.join("index.json"),
             &json!({ "instances": summaries }),

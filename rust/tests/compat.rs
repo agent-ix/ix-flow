@@ -108,7 +108,7 @@ fn yaml_scalars_load_as_typescript_loads_them() {
 
 #[trace("FR-012-AC-1")]
 #[test]
-fn a_run_that_cannot_be_read_stays_listed() {
+fn a_deeply_nested_or_surrogate_run_is_read_and_listed() {
     let project = copy_of("unreadable");
     project.write(
         "skill/SKILL.md",
@@ -121,8 +121,11 @@ fn a_run_that_cannot_be_read_stays_listed() {
     for id in ["deep", "surrogate"] {
         let path = format!("state/instances/{id}.json");
         let before = project.read(&path);
-        let status = flow(&project, &["status", id]);
-        assert_eq!(status["error"]["code"], "workflow_command_failed", "{id}");
+        let status = cli(
+            &project.root(),
+            &["status", id, "--state-dir", "state", "--json"],
+        );
+        assert_eq!(status.code, 0, "{id}: {}", status.out);
         assert_eq!(project.read(&path), before, "{id}");
     }
     let created = flow(&project, &["run", "--path", "skill", "--id", "new"]);

@@ -1,23 +1,192 @@
 //! JSON as the TypeScript runner reads and writes it.
 //!
 //! Stored runs and event hashes must be identical across both runners, so
-//! numbers print as ECMAScript prints them and array-index object keys sort
-//! first, as they do in a JavaScript object.
+//! numbers print as ECMAScript prints them, array-index object keys sort first,
+//! as they do in a JavaScript object, and a lone UTF-16 surrogate survives.
+//!
+//! A Rust string cannot hold a lone surrogate, so one is held as the
+//! private-use character `0x100000 + unit`. A genuine character in that range,
+//! or the escape itself, is preceded by the escape, so the two never collide.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 
 use ix_trace_rs::implements;
 use serde::de::{DeserializeOwned, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
-/// Deepest nesting accepted from a caller or a definition. Stored runs wrap
-/// input in a few more levels and must stay readable.
-pub const MAX_DEPTH: usize = 64;
+/// Deepest nesting accepted in input, definitions and stored files.
+pub const MAX_DEPTH: usize = 2000;
 
 /// Largest magnitude a JSON number keeps exactly in the TypeScript runner.
 const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+
+const SENTINEL_BASE: u32 = 0x10_0000;
+const FIRST_SENTINEL: char = '\u{10D800}';
+/// Marks the next character as itself.
+pub(crate) const ESCAPE: char = '\u{10E000}';
+
+fn reserved(c: char) -> bool {
+    (FIRST_SENTINEL..=ESCAPE).contains(&c)
+}
+
+/// The surrogate a sentinel stands for.
+pub(crate) fn surrogate(c: char) -> Option<u16> {
+    (FIRST_SENTINEL..ESCAPE)
+        .contains(&c)
+        .then(|| u16::try_from(u32::from(c) - SENTINEL_BASE).ok())
+        .flatten()
+}
+
+fn sentinel(unit: u16) -> char {
+    char::from_u32(SENTINEL_BASE + u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
+/// Text from outside, with characters in the reserved range marked as genuine.
+pub(crate) fn shield(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(reserved) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if reserved(c) {
+            out.push(ESCAPE);
+        }
+        out.push(c);
+    }
+    Cow::Owned(out)
+}
+
+/// Text as a person or a file sees it: a lone surrogate reads as U+FFFD.
+pub(crate) fn reveal(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(reserved) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == ESCAPE {
+            out.extend(chars.next());
+        } else if surrogate(c).is_some() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// The UTF-16 units JavaScript would hold for `text`.
+fn units(text: &str) -> Vec<u16> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut chars = text.chars();
+    let mut buffer = [0; 2];
+    while let Some(c) = chars.next() {
+        let c = if c == ESCAPE {
+            chars.next().unwrap_or(c)
+        } else if let Some(unit) = surrogate(c) {
+            out.push(unit);
+            continue;
+        } else {
+            c
+        };
+        out.extend_from_slice(c.encode_utf16(&mut buffer));
+    }
+    out
+}
+
+fn hex_unit(bytes: &[u8]) -> Option<u16> {
+    let digits = bytes.strip_prefix(b"\\u")?.get(..4)?;
+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
+/// The character a surrogate pair of escapes at the start of `bytes` spells.
+fn pair(high: u16, bytes: &[u8]) -> Option<char> {
+    let low = hex_unit(bytes.get(6..)?)?;
+    char::decode_utf16([high, low]).next()?.ok()
+}
+
+/// Rewrites JSON text so that it parses into the representation above.
+fn protect(text: &str) -> Cow<'_, str> {
+    if !text.contains("\\u") && !text.chars().any(reserved) {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut at = 0;
+    while let Some(c) = text.get(at..).and_then(|rest| rest.chars().next()) {
+        let mut take = c.len_utf8();
+        if !in_string {
+            in_string = c == '"';
+        } else if c == '"' {
+            in_string = false;
+        } else if reserved(c) {
+            out.push(ESCAPE);
+        } else if c == '\\' {
+            let rest = bytes.get(at..).unwrap_or_default();
+            if let Some(unit @ 0xD800..=0xDFFF) = hex_unit(rest) {
+                let Some(whole) = pair(unit, rest) else {
+                    out.push(sentinel(unit));
+                    at += 6;
+                    continue;
+                };
+                if reserved(whole) {
+                    out.push(ESCAPE);
+                }
+                take = 12;
+            } else {
+                // The backslash and whatever it escapes move together.
+                take += text
+                    .get(at + 1..)
+                    .and_then(|r| r.chars().next())
+                    .map_or(0, char::len_utf8);
+            }
+        }
+        out.push_str(text.get(at..at + take).unwrap_or_default());
+        at += take;
+    }
+    Cow::Owned(out)
+}
+
+fn too_deep(text: &str) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    for byte in text.bytes() {
+        if in_string {
+            in_string = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+        } else {
+            match byte {
+                b'"' => in_string = true,
+                b'[' | b'{' => {
+                    depth += 1;
+                    // A stored run wraps accepted input in a few more levels.
+                    if depth > MAX_DEPTH + 8 {
+                        return true;
+                    }
+                }
+                b']' | b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Parses a stored or received document.
+pub(crate) fn parse_stored(text: &str) -> Result<Value, serde_json::Error> {
+    if too_deep(text) {
+        return Err(serde_json::Error::custom("JSON is nested too deeply"));
+    }
+    let text = protect(text);
+    let mut de = serde_json::Deserializer::from_str(&text);
+    de.disable_recursion_limit();
+    let value = Value::deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
 
 /// Reads a stored or received document into `T`, refusing an array or object
 /// that stands where `T` writes something else. Derived deserializers alone
@@ -83,7 +252,7 @@ fn ordered(map: &Map<String, Value>, sort: bool) -> Vec<(&String, &Value)> {
         (Some(x), Some(y)) => x.cmp(&y),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        (None, None) if sort => a.encode_utf16().cmp(b.encode_utf16()),
+        (None, None) if sort => units(a).cmp(&units(b)),
         (None, None) => Ordering::Equal,
     });
     entries
@@ -99,7 +268,26 @@ pub fn number(value: &Number) -> String {
 
 fn string(text: &str, out: &mut String) {
     // serde_json escapes exactly the set `JSON.stringify` escapes.
-    out.push_str(&Value::from(text).to_string());
+    if !text.chars().any(reserved) {
+        out.push_str(&Value::from(text).to_string());
+        return;
+    }
+    out.push('"');
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if let Some(unit) = surrogate(c) {
+            out.push_str(&format!("\\u{unit:04x}"));
+            continue;
+        }
+        let c = if c == ESCAPE {
+            chars.next().unwrap_or(c)
+        } else {
+            c
+        };
+        let quoted = Value::from(c.to_string()).to_string();
+        out.push_str(quoted.get(1..quoted.len() - 1).unwrap_or_default());
+    }
+    out.push('"');
 }
 
 fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
@@ -155,7 +343,12 @@ fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
 /// altered: duplicate keys, `__proto__`, inexact numbers, unbounded nesting.
 #[implements("FR-023-AC-4")]
 pub fn parse_input(text: &str) -> Result<Value, serde_json::Error> {
-    let mut de = serde_json::Deserializer::from_str(text);
+    if too_deep(text) {
+        return Err(serde_json::Error::custom("JSON is nested too deeply"));
+    }
+    let text = protect(text);
+    let mut de = serde_json::Deserializer::from_str(&text);
+    de.disable_recursion_limit();
     let value = Strict { depth: 0 }.deserialize(&mut de)?;
     de.end()?;
     Ok(value)
