@@ -14,6 +14,7 @@ use crate::error::node_message;
 use crate::instance::TargetRef;
 use crate::js::explain;
 use crate::json;
+use crate::jsv;
 use crate::runner::{AckInput, CreateInput, Runner};
 
 const USAGE: &str = "ix-flow
@@ -259,18 +260,31 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
         }
     };
     say!(io.out, "{}: {}", completed.command, completed.state);
-    if let Some(id) = &completed.instance_id {
-        say!(io.out, "run: {id}");
+    if jsv::truthy(completed.instance_id.as_ref()) {
+        say!(
+            io.out,
+            "run: {}",
+            jsv::string(completed.instance_id.as_ref())
+        );
     }
-    if let Some(phase) = &completed.current_phase {
-        say!(io.out, "phase: {phase}");
+    if jsv::truthy(completed.current_phase.as_ref()) {
+        say!(
+            io.out,
+            "phase: {}",
+            jsv::string(completed.current_phase.as_ref())
+        );
     }
+    let open = Some(&completed.open_gates);
     if deferred {
-        for gate in &completed.open_gates {
-            say!(io.out, "gate: {} (to {})", gate.token, gate.to);
+        for gate in completed.open_gates.as_array().into_iter().flatten() {
+            let field = |name: &str| jsv::string(gate.get(name));
+            say!(io.out, "gate: {} (to {})", field("token"), field("to"));
         }
-    } else if !completed.open_gates.is_empty() {
-        say!(io.out, "open gates: {}", completed.open_gates.len());
+    } else {
+        let count = jsv::prop(open, "length");
+        if jsv::truthy(count.as_deref()) {
+            say!(io.out, "open gates: {}", jsv::string(count.as_deref()));
+        }
     }
     if let (false, Data::Chain(chain)) = (deferred, &completed.data) {
         match chain.first_break_index {

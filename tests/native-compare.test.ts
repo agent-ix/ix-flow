@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -730,4 +731,144 @@ test("a __proto__ key in the skill YAML loads as the released one loads it", () 
     });
     expect(is, label).toBe(was);
   }
+}, 120_000);
+
+// Every built-in condition, an interview, a recipe and an artifact.
+const FULL = `
+name: w
+version: "1"
+initialPhase: open
+phases: [{ name: open }, { name: closed, terminal: true }]
+transitions:
+  - { from: open, to: closed, defaultGate: hitl, invariants: [no_open_questions, acyclic, "interview.complete:q"] }
+itemSchemas: { t: {} }
+interviews: { q: { itemType: t, questions: [{ key: k, prompt: p, type: text, required: true, followUpIf: nonEmpty }] } }
+recipes: { r: { steps: [{ command: add-item, type: t, item: { id: z } }] } }
+artifactTemplates: { a: { source: a.md, target: out.md, phase: closed } }
+`;
+
+function fullSkill(at: string): void {
+  skill(at, FULL);
+  write(at, "skill/a.md", "a\n");
+}
+
+/** A run of `FULL` with its gate open, as the released runner writes it. */
+function fullRun(): ReturnType<typeof JSON.parse> {
+  const cwd = directory();
+  fullSkill(cwd);
+  command("released", cwd, RUN);
+  command("released", cwd, [
+    "record-answers",
+    "r",
+    "q",
+    "--answers",
+    '{"k":"v"}',
+  ]);
+  command("released", cwd, ["advance", "r", "closed"]);
+  return {
+    ...runFile(cwd),
+    skillPath: { relative: "skill", absolute: "/nonexistent" },
+  };
+}
+
+/** Every file under the state directory, so that the index is compared too. */
+function stateFiles(cwd: string): string {
+  return readdirSync(join(cwd, "flows"), { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".json"))
+    .sort()
+    .map((path) => `${path}: ${readFileSync(join(cwd, "flows", path), "utf8")}`)
+    .join("");
+}
+
+/** Expects one command on each runner to print and leave the same. */
+function sameAsReleased(
+  label: string,
+  stored: Record<string, unknown>,
+  args: string[],
+): void {
+  const [old, native] = (["released", "native"] as const).map((runner) => {
+    const cwd = directory();
+    fullSkill(cwd);
+    for (const [name, content] of Object.entries(stored))
+      write(cwd, `flows/instances/${name}.json`, JSON.stringify(content));
+    const { out } = command(runner, cwd, args);
+    return [masked(out), masked(stateFiles(cwd).replaceAll(cwd, "<cwd>"))];
+  });
+  expect(native, `${label}: ${args.join(" ")}`).toEqual(old);
+}
+
+const EVERY = (token: string) => [
+  ["status", "r"],
+  ["history", "r"],
+  ["verify", "r"],
+  ["progress", "r"],
+  ["ack", "r", token, "--reviewer", "x"],
+  ["advance", "r", "closed"],
+  ["add-item", "r", "t", "--item", '{"id":"i"}'],
+  ["update-item", "r", "t", "q", "--patch", '{"p":1}'],
+  ["link-items", "r", "--link", '{"from":"b","to":"a"}'],
+  ["record-answers", "r", "q", "--answers", '{"k":"w"}'],
+  ["recipe", "r", "r"],
+];
+
+test("a run file with missing or wrong-typed fields is used as the released one uses it", () => {
+  trace("FR-012-AC-1", "FR-023-AC-1");
+  const run = fullRun();
+  const without = (field: string) => {
+    const copy = { ...run };
+    delete copy[field];
+    return copy;
+  };
+  const approved = { ...run, satisfiedGates: run.openGates };
+  const shapes: Record<string, unknown> = {
+    noLinks: without("links"),
+    noOpenQuestions: without("openQuestions"),
+    noId: without("id"),
+    noEvents: without("events"),
+    noVersion: without("stateVersion"),
+    noGateConfig: without("gateConfig"),
+    numberPhase: { ...run, phase: 5 },
+    objectItemList: { ...approved, items: { t: {} } },
+    noItems: without("items"),
+    textGates: { ...run, openGates: "xy", satisfiedGates: 5 },
+    approvedTextLinks: { ...approved, links: "xy" },
+    approvedNoLinks: { ...approved, links: undefined },
+    nullEvent: { ...run, events: [...run.events, null] },
+    objectEvents: { ...run, events: {} },
+    numberArtifacts: { ...approved, artifacts: 5 },
+    numberSkill: { ...run, skillPath: { relative: 5, absolute: 5 } },
+    scalar: "xy",
+  };
+  for (const [name, shape] of Object.entries(shapes))
+    for (const args of EVERY(run.openGates[0].token))
+      sameAsReleased(name, { r: shape }, args);
+}, 300_000);
+
+test("an array run file is listed and sorted as the released one does it", () => {
+  trace("FR-012-AC-1", "FR-023-AC-1");
+  const run = fullRun();
+  // The array collates as `undefined`, and fails the sort unless it is read
+  // first.
+  for (const name of ["a", "z"]) {
+    const stored = {
+      [name]: [],
+      m: { ...run, id: "m" },
+      v: { ...run, id: "v" },
+    };
+    sameAsReleased(name, stored, ["link-items", "m", "--link", "{}"]);
+    sameAsReleased(name, stored, [...RUN.slice(0, -1), "n"]);
+  }
+}, 60_000);
+
+test("an inherited member name is refused as the released one refuses it", () => {
+  trace("FR-012-AC-1", "FR-023-AC-1");
+  const run = fullRun();
+  for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"])
+    for (const args of [
+      ["recipe", "r", name],
+      ["record-answers", "r", name, "--answers", "{}"],
+      ["update-item", "r", name, "i", "--patch", "{}"],
+      ["add-item", "r", name, "--item", '{"id":"i"}'],
+    ])
+      sameAsReleased(name, { r: run }, args);
 }, 120_000);

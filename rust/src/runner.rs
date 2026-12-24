@@ -1,5 +1,6 @@
 //! The workflow operations behind the commands.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -16,14 +17,14 @@ use crate::envelope::{
 };
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::event::{verify_chain, Actor, ActorKind, Event, GENESIS_HASH};
-use crate::instance::{Gate, GateAck, Instance, SkillPathRef, TargetRef};
+use crate::instance::{Gate, Instance, NewRun, SkillPathRef, TargetRef};
 use crate::invariants::{
     built_in, follow_ups, run_built_in, validate_answers, Built, Context, Evaluator, Evaluators,
     Facts, Failure, Verdict,
 };
 use crate::js::{NodeHost, Peer};
 use crate::json;
-use crate::shapes;
+use crate::jsv;
 use crate::skill::{load_skill_with, Workflow};
 use crate::store::{check_id, Runs, Store};
 use crate::template::{self, ArtifactRecord, Roots, Scope};
@@ -80,6 +81,8 @@ struct Outcome {
     ok: bool,
     state: &'static str,
     data: Data,
+    /// The run the summary is of.
+    run: Instance,
     events: Vec<Event>,
     error: Option<ErrorBody>,
     recipe_steps: Option<Vec<RecipeStepRun>>,
@@ -87,11 +90,12 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn new(data: Data, events: Vec<Event>) -> Self {
+    fn new(data: Data, run: Instance, events: Vec<Event>) -> Self {
         Self {
             ok: true,
             state: "ok",
             data,
+            run,
             events,
             error: None,
             recipe_steps: None,
@@ -100,7 +104,8 @@ impl Outcome {
     }
 
     fn instance(instance: Instance, events: Vec<Event>) -> Self {
-        Self::new(Data::Instance(Box::new(instance)), events)
+        let data = Data::Instance(Box::new(instance.clone()));
+        Self::new(data, instance, events)
     }
 }
 
@@ -172,33 +177,90 @@ fn item_id_required<'a>(id: &str, item_type: &str, item: &'a Value) -> Result<&'
     })
 }
 
-/// The items of one type; none when the run holds no list for it.
-fn items_of<'a>(instance: &'a Instance, item_type: &str) -> &'a [Value] {
-    instance
-        .items
-        .get(item_type)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+/// `t.items[type] ?? []`, which may be anything but a missing value.
+fn items_of<'a>(run: &'a Instance, item_type: &str) -> Result<Cow<'a, Value>> {
+    let found = jsv::member(run.get("items"), item_type)?;
+    Ok(found
+        .filter(|list| !list.is_null())
+        .unwrap_or_else(|| Cow::Owned(Value::Array(Vec::new()))))
 }
 
-/// The list to add an item of one type to.
-fn list_of<'a>(instance: &'a mut Instance, item_type: &str) -> Result<&'a mut Vec<Value>> {
-    shapes::spread(&mut instance.items);
-    instance
-        .items
-        .entry(item_type.to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()))
-        .as_array_mut()
-        .ok_or_else(|| CoreError::command_failed(format!("items '{item_type}' is not a list")))
+/// `{ ...run, field: value }`.
+fn with(run: &Instance, field: &str, value: Value) -> Instance {
+    let mut next = jsv::spread(Some(&run.0));
+    next.insert(field.to_owned(), value);
+    Instance(Value::Object(next))
 }
 
-fn last_hash(instance: &Instance) -> String {
-    instance
-        .events
-        .last()
-        // An array has no hash, so the TypeScript runner chains onto the start.
-        .filter(|event| !shapes::is_array(&event.extra))
-        .map_or_else(|| GENESIS_HASH.to_owned(), |e| e.hash.clone())
+/// `{ ...run, items: { ...run.items, type: list } }`.
+fn with_items(run: &Instance, item_type: &str, list: Vec<Value>) -> Instance {
+    let mut items = jsv::spread(run.get("items"));
+    items.insert(item_type.to_owned(), Value::Array(list));
+    with(run, "items", Value::Object(items))
+}
+
+/// `(run.field ?? [])`, as the array `method` is called on.
+fn listed<'a>(run: &'a Instance, field: &str, callee: &str, method: &str) -> Result<&'a [Value]> {
+    match run.get(field) {
+        None | Some(Value::Null) => Ok(&[]),
+        some => jsv::array(some, callee, method).map(Vec::as_slice),
+    }
+}
+
+/// `[...run.field ?? []]`.
+fn copied(run: &Instance, field: &str, callee: &str) -> Result<Vec<Value>> {
+    match run.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        some => jsv::elements(some, callee),
+    }
+}
+
+/// The first gate whose `key` is the string `wanted`.
+fn gate_with<'a>(gates: &'a [Value], key: &str, wanted: &str) -> Result<Option<&'a Value>> {
+    for gate in gates {
+        if jsv::read(Some(gate), key)?
+            .as_deref()
+            .and_then(Value::as_str)
+            == Some(wanted)
+        {
+            return Ok(Some(gate));
+        }
+    }
+    Ok(None)
+}
+
+/// The gates whose `key` is not the string `unwanted`.
+fn gates_without(gates: &[Value], key: &str, unwanted: &str) -> Result<Vec<Value>> {
+    let mut kept = Vec::new();
+    for gate in gates {
+        if jsv::read(Some(gate), key)?
+            .as_deref()
+            .and_then(Value::as_str)
+            != Some(unwanted)
+        {
+            kept.push(gate.clone());
+        }
+    }
+    Ok(kept)
+}
+
+/// `run.events.at(-1)?.hash ?? GENESIS`; `callee` is how the released code
+/// names the log.
+fn last_hash(run: &Instance, callee: &str) -> Result<Value> {
+    let last = match run.get("events") {
+        Some(Value::Array(events)) => events.last().cloned(),
+        Some(Value::String(text)) => text.chars().last().map(|c| Value::from(c.to_string())),
+        other => {
+            jsv::read(other, "at")?;
+            return Err(CoreError::command_failed(format!(
+                "{callee}.at is not a function"
+            )));
+        }
+    };
+    Ok(jsv::prop(last.as_ref(), "hash")
+        .map(Cow::into_owned)
+        .filter(|hash| !hash.is_null())
+        .unwrap_or_else(|| Value::from(GENESIS_HASH)))
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Value> {
@@ -207,28 +269,7 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Value> {
 
 /// The own enumerable properties `Object.keys` finds in `value`.
 fn object_keys(value: Option<&Value>) -> Result<Map<String, Value>> {
-    let indexed = |items: Vec<Value>| {
-        items
-            .into_iter()
-            .enumerate()
-            .map(|(index, item)| (index.to_string(), item))
-            .collect()
-    };
-    Ok(match value {
-        None | Some(Value::Null) => {
-            return Err(CoreError::command_failed(
-                "Cannot convert undefined or null to object",
-            ))
-        }
-        Some(Value::Object(map)) => map.clone(),
-        Some(Value::Array(items)) => indexed(items.clone()),
-        Some(Value::String(text)) => indexed(
-            text.encode_utf16()
-                .map(|unit| Value::from(String::from_utf16_lossy(&[unit])))
-                .collect(),
-        ),
-        Some(Value::Bool(_) | Value::Number(_)) => Map::new(),
-    })
+    jsv::entries(value)
 }
 
 /// The definition as a JavaScript evaluator sees it.
@@ -242,11 +283,10 @@ fn shown_definition(pinned: &Pinned) -> Result<Value> {
 }
 
 /// Takes the changes an evaluator made to the run it was shown.
-fn adopt(instance: &mut Instance, reply: &Value) -> Result<()> {
+fn adopt(instance: &mut Instance, reply: &Value) {
     if let Some(changed) = reply.get("instance") {
-        *instance = json::typed(changed.clone()).map_err(CoreError::command_failed)?;
+        *instance = Instance(changed.clone());
     }
-    Ok(())
 }
 
 /// `null` passes; an object refuses; anything else holds the gate.
@@ -391,7 +431,7 @@ impl Runner {
         (self.ids)()
     }
 
-    fn event(&self, ts: String, kind: &str, payload: Value, prev: String) -> Result<Event> {
+    fn event(&self, ts: String, kind: &str, payload: Value, prev: Value) -> Result<Event> {
         Ok(Event::new(
             format!("evt_{}", self.new_id()?),
             ts,
@@ -436,9 +476,15 @@ impl Runner {
                         to: t.to.clone(),
                     })
                     .collect(),
-                instance,
+                run: {
+                    let mut run = jsv::spread(Some(&instance.0));
+                    run.shift_remove("phases");
+                    run.shift_remove("transitions");
+                    run
+                },
             };
-            Ok(Outcome::new(Data::Progress(Box::new(progress)), Vec::new()))
+            let data = Data::Progress(Box::new(progress));
+            Ok(Outcome::new(data, instance, Vec::new()))
         });
         self.envelope("progress", outcome)
     }
@@ -452,13 +498,8 @@ impl Runner {
     #[implements("FR-006-AC-2", "FR-006-AC-3")]
     pub fn ack(&self, id: &str, input: &AckInput) -> Envelope {
         let outcome = self.mutate(id, |current| {
-            let mut next = current.clone();
-            let open = next.open_gates.take().unwrap_or_default();
-            let (matching, rest): (Vec<Gate>, Vec<Gate>) =
-                // An array has no token to match.
-                open.into_iter()
-                    .partition(|g| !shapes::is_array(&g.extra) && g.token == input.token);
-            let Some(gate) = matching.into_iter().next() else {
+            let open = listed(current, "openGates", "(t.openGates ?? [])", "find")?;
+            let Some(gate) = gate_with(open, "token", &input.token)? else {
                 return Err(CoreError::new(
                     ErrorCode::GateTokenInvalid,
                     format!(
@@ -468,25 +509,20 @@ impl Runner {
                     json!({ "id": id, "token": input.token }),
                 ));
             };
-            let ack = GateAck {
-                extra: Map::new(),
-                token: gate.token,
-                transition_key: gate.transition_key,
-                from: gate.from,
-                to: gate.to,
-                kind: gate.kind,
-                issued_at: gate.issued_at,
-                approver: input
-                    .reviewer
-                    .clone()
-                    .unwrap_or_else(|| self.actor.id.clone()),
-                note: input.note.clone().filter(|n| !n.is_empty()),
-                acknowledged_at: self.now()?,
-            };
-            let payload = encode(&ack)?;
-            next.open_gates = Some(rest);
-            next.satisfied_gates.get_or_insert_with(Vec::new).push(ack);
-            Ok((next, "gate.acknowledged", payload))
+            let mut ack = jsv::spread(Some(gate));
+            let approver = input.reviewer.as_ref().unwrap_or(&self.actor.id);
+            ack.insert("approver".to_owned(), Value::from(approver.as_str()));
+            if let Some(note) = input.note.as_ref().filter(|n| !n.is_empty()) {
+                ack.insert("note".to_owned(), Value::from(note.as_str()));
+            }
+            ack.insert("acknowledgedAt".to_owned(), Value::from(self.now()?));
+            let ack = Value::Object(ack);
+            let rest = gates_without(open, "token", &input.token)?;
+            let mut done = copied(current, "satisfiedGates", "(t.satisfiedGates ?? [])")?;
+            done.push(ack.clone());
+            let next = with(current, "openGates", Value::Array(rest));
+            let next = with(&next, "satisfiedGates", Value::Array(done));
+            Ok((next, "gate.acknowledged", ack))
         });
         self.envelope("ack", outcome)
     }
@@ -534,12 +570,13 @@ impl Runner {
     pub fn add_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
         let outcome = self.mutate(id, |current| {
             let workflow = self.resolve(current)?;
-            let existing = items_of(current, item_type);
             // Only a host seeds these, even while the type is empty.
             if workflow.pinned.def.is_system_owned(item_type) {
                 return Err(system_owned(id, item_type));
             }
+            let existing = items_of(current, item_type)?;
             let new_id = item_id_required(id, item_type, item)?;
+            let existing = jsv::array(Some(existing.as_ref()), "r", "some")?;
             if existing.iter().any(|c| item_id(c) == Some(new_id)) {
                 return Err(CoreError::new(
                     ErrorCode::ItemAlreadyExists,
@@ -547,10 +584,10 @@ impl Runner {
                     json!({ "id": id, "type": item_type, "itemId": new_id }),
                 ));
             }
-            let mut next = current.clone();
-            list_of(&mut next, item_type)?.push(item.clone());
+            let mut list = existing.clone();
+            list.push(item.clone());
             Ok((
-                next,
+                with_items(current, item_type, list),
                 "item.added",
                 json!({ "type": item_type, "itemId": new_id }),
             ))
@@ -578,16 +615,14 @@ impl Runner {
                     details,
                 ));
             }
-            if !items_of(current, item_type).is_empty() {
+            let existing = items_of(current, item_type)?;
+            let length = jsv::prop(Some(existing.as_ref()), "length");
+            if length.and_then(|n| n.as_f64()).is_some_and(|n| n > 0.0) {
                 return Err(system_owned(id, item_type));
             }
             let new_id = item_id_required(id, item_type, item)?;
-            let mut next = current.clone();
-            shapes::spread(&mut next.items);
-            next.items
-                .insert(item_type.to_owned(), Value::Array(vec![item.clone()]));
             Ok((
-                next,
+                with_items(current, item_type, vec![item.clone()]),
                 "item.system_seeded",
                 json!({ "type": item_type, "itemId": new_id }),
             ))
@@ -604,25 +639,22 @@ impl Runner {
                 return Err(system_owned(id, item_type));
             }
             let patch = require_object(patch, "patch")?;
-            let mut next = current.clone();
-            let item = next
-                .items
-                .get_mut(item_type)
-                .and_then(Value::as_array_mut)
-                .and_then(|list| list.iter_mut().find(|c| item_id(c) == Some(target)))
-                .ok_or_else(|| {
-                    CoreError::new(
-                        ErrorCode::ItemNotFound,
-                        format!("Workflow item '{target}' was not found in '{item_type}'."),
-                        json!({ "id": id, "type": item_type, "itemId": target }),
-                    )
-                })?;
-            let mut merged = require_object(item, "existing item")?.clone();
+            let existing = items_of(current, item_type)?;
+            let existing = jsv::array(Some(existing.as_ref()), "i", "findIndex")?;
+            let Some(at) = existing.iter().position(|c| item_id(c) == Some(target)) else {
+                return Err(CoreError::new(
+                    ErrorCode::ItemNotFound,
+                    format!("Workflow item '{target}' was not found in '{item_type}'."),
+                    json!({ "id": id, "type": item_type, "itemId": target }),
+                ));
+            };
+            let mut list = existing.clone();
+            let mut merged = require_object(&list[at], "existing item")?.clone();
             merged.extend(patch.clone());
             merged.insert("id".to_owned(), Value::from(target));
-            *item = Value::Object(merged);
+            list[at] = Value::Object(merged);
             Ok((
-                next,
+                with_items(current, item_type, list),
                 "item.updated",
                 json!({ "type": item_type, "itemId": target }),
             ))
@@ -640,13 +672,10 @@ impl Runner {
     /// `null` with an empty payload.
     pub(crate) fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
         let outcome = self.mutate(id, |current| {
-            if shapes::is_array(&current.extra) {
-                // The message the TypeScript runner's minified code throws.
-                return Err(CoreError::command_failed("t.links is not iterable"));
-            }
-            let mut next = current.clone();
-            next.links.push(link.cloned().unwrap_or(Value::Null));
+            let mut links = jsv::elements(current.get("links"), "t.links")?;
+            links.push(link.cloned().unwrap_or(Value::Null));
             let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
+            let next = with(current, "links", Value::Array(links));
             Ok((next, "items.linked", payload))
         });
         self.envelope("link-items", outcome)
@@ -655,31 +684,29 @@ impl Runner {
     /// Returns the log.
     #[implements("FR-018-AC-1", "FR-018-AC-2")]
     pub fn history(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).map(|instance| {
-            let summary_source = instance.clone();
-            let data = if shapes::is_array(&instance.extra) {
-                Data::Absent
-            } else {
-                Data::Events(instance.events)
-            };
-            (Outcome::new(data, Vec::new()), summary_source)
+        let outcome = self.store.get(id).map(|run| {
+            let data = run.get("events").cloned().map_or(Data::Absent, Data::Log);
+            Outcome::new(data, run, Vec::new())
         });
-        self.summarized("history", outcome)
+        self.envelope("history", outcome)
     }
 
     /// Checks the hash chain.
     #[implements("FR-013-AC-2", "FR-013-AC-3")]
     pub fn verify(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).and_then(|instance| {
-            if shapes::is_array(&instance.extra) {
-                return Err(CoreError::command_failed(
-                    "Cannot read properties of undefined (reading 'entries')",
-                ));
-            }
-            let chain = Data::Chain(verify_chain(&instance.events));
-            Ok((Outcome::new(chain, Vec::new()), instance))
+        let outcome = self.store.get(id).and_then(|run| {
+            let chain = match run.get("events") {
+                Some(Value::Array(events)) => verify_chain(events)?,
+                other => {
+                    jsv::read(other, "entries")?;
+                    return Err(CoreError::command_failed(
+                        "e.entries is not a function or its return value is not iterable",
+                    ));
+                }
+            };
+            Ok(Outcome::new(Data::Chain(chain), run, Vec::new()))
         });
-        self.summarized("verify-chain", outcome)
+        self.envelope("verify-chain", outcome)
     }
 
     fn try_create(&self, input: &CreateInput) -> Result<Outcome> {
@@ -694,10 +721,9 @@ impl Runner {
             self.now()?,
             "workflow.created",
             json!({ "definitionName": def.name }),
-            GENESIS_HASH.to_owned(),
+            Value::from(GENESIS_HASH),
         )?;
-        let instance = Instance {
-            extra: Map::new(),
+        let new = NewRun {
             id,
             def_name: def.name.clone(),
             def_version: def.version.clone(),
@@ -706,23 +732,20 @@ impl Runner {
             name: input.name.clone().unwrap_or_else(|| def.name.clone()),
             targets: input.targets.clone(),
             phase: def.initial_phase.clone(),
-            gate_config: gate_config
-                .into_iter()
-                .map(|(key, mode)| Ok((key, encode(&mode)?)))
-                .collect::<Result<_>>()?,
-            open_gates: Some(Vec::new()),
-            satisfied_gates: Some(Vec::new()),
+            gate_config,
+            open_gates: Vec::new(),
+            satisfied_gates: Vec::new(),
             items: IndexMap::new(),
             links: Vec::new(),
             artifacts: Vec::new(),
             open_questions: Vec::new(),
-            events: vec![created],
+            events: vec![created.clone()],
             state_version: 0,
             skill_path: skill_root.map(|root| self.record_skill_path(&root)),
         };
+        let instance = Instance(encode(&new)?);
         self.store.create(&instance)?;
-        let events = instance.events.clone();
-        Ok(Outcome::instance(instance, events))
+        Ok(Outcome::instance(instance, vec![created]))
     }
 
     fn resolve_for_create(&self, input: &CreateInput) -> Result<(Workflow, Option<PathBuf>)> {
@@ -784,36 +807,30 @@ impl Runner {
     /// Loads the definition a run is pinned to.
     #[implements("FR-003-AC-5")]
     fn resolve(&self, instance: &Instance) -> Result<Workflow> {
-        if let Some(reference) = &instance.skill_path {
-            if shapes::is_array(&reference.extra) {
-                return Err(CoreError::command_failed(
-                    "The \"paths[0]\" argument must be of type string. Received undefined",
-                ));
-            }
-        }
-        let found = match &instance.skill_path {
-            Some(reference) => load_skill_with(&self.skill_root(reference), &self.js)?
+        let name = instance.get("defName").and_then(Value::as_str);
+        let reference = instance.get("skillPath");
+        let found = if jsv::truthy(reference) {
+            load_skill_with(&self.skill_root(reference)?, &self.js)?
                 .into_iter()
-                .find(|w| w.pinned.def.name == instance.def_name),
-            None => self
-                .registry
-                .get(&instance.def_name)
-                .map(|(_, w)| w.clone()),
+                .find(|w| Some(w.pinned.def.name.as_str()) == name)
+        } else {
+            name.and_then(|name| self.registry.get(name))
+                .map(|(_, w)| w.clone())
         };
+        let hash = instance.get("defHash").and_then(Value::as_str);
         found
-            .filter(|w| w.pinned.content_hash == instance.def_hash)
+            .filter(|w| Some(w.pinned.content_hash.as_str()) == hash)
             .ok_or_else(|| {
                 CoreError::new(
                     ErrorCode::DefinitionHashMismatch,
                     format!(
                         "Workflow definition '{}' does not match instance hash.",
-                        instance.def_name
+                        instance.text("defName")
                     ),
-                    if shapes::is_array(&instance.extra) {
-                        json!({})
-                    } else {
-                        json!({ "id": instance.id, "defName": instance.def_name })
-                    },
+                    jsv::object(&[
+                        ("id", instance.get("id")),
+                        ("defName", instance.get("defName")),
+                    ]),
                 )
             })
     }
@@ -834,22 +851,41 @@ impl Runner {
     }
 
     /// Prefers the relative form, so a moved project still loads.
-    fn skill_root(&self, reference: &SkillPathRef) -> PathBuf {
-        let relative = reference.relative.as_deref().filter(|r| !r.is_empty());
-        if let (Some(relative), Some(parent)) = (relative, &self.state_parent) {
-            let candidate = template::resolve(parent, Path::new(relative));
-            if candidate.exists() {
-                return candidate;
+    fn skill_root(&self, reference: Option<&Value>) -> Result<PathBuf> {
+        let not_a_path = |argument: u8, value: Option<&Value>| {
+            CoreError::command_failed(format!(
+                "The \"paths[{argument}]\" argument must be of type string. Received {}",
+                jsv::received(value)
+            ))
+        };
+        let relative = jsv::prop(reference, "relative");
+        if let Some(parent) = &self.state_parent {
+            if jsv::truthy(relative.as_deref()) {
+                let Some(Value::String(relative)) = relative.as_deref() else {
+                    return Err(not_a_path(1, relative.as_deref()));
+                };
+                let candidate = template::resolve(parent, Path::new(relative));
+                if candidate.exists() {
+                    return Ok(candidate);
+                }
             }
         }
-        PathBuf::from(&reference.absolute)
+        match jsv::read(reference, "absolute")?.as_deref() {
+            Some(Value::String(absolute)) => Ok(PathBuf::from(absolute)),
+            other => Err(not_a_path(0, other)),
+        }
     }
 
     /// Appends one event for a change and returns the saved run.
     fn commit(&self, current: &Instance, events: &[Event], next: Instance) -> Result<Instance> {
-        self.store
-            .append_and_save(&current.id, events, next, current.state_version)?;
-        self.store.get(&current.id)
+        let events = events.iter().map(encode).collect::<Result<Vec<_>>>()?;
+        self.store.append_and_save(
+            current.get("id"),
+            &events,
+            next,
+            current.get("stateVersion"),
+        )?;
+        self.store.get(&current.text("id"))
     }
 
     fn mutate(
@@ -859,7 +895,8 @@ impl Runner {
     ) -> Result<Outcome> {
         let current = self.store.get(id)?;
         let (next, kind, payload) = apply(&current)?;
-        let event = self.event(self.now()?, kind, payload, last_hash(&current))?;
+        let prev = last_hash(&current, "e.events")?;
+        let event = self.event(self.now()?, kind, payload, prev)?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next)?;
         Ok(Outcome::instance(saved, events))
@@ -911,9 +948,8 @@ impl Runner {
         };
         match found {
             Found::Host(evaluator) => Ok(evaluator(&context)),
-            Found::Core(name) => match run_built_in(name, &Facts::of(&context)) {
+            Found::Core(name) => match run_built_in(name, &Facts::of(&context))? {
                 Built::Verdict(verdict) => Ok(verdict),
-                Built::Broken(why) => Err(CoreError::command_failed(why)),
                 Built::Delegate(custom) => match self.find(workflow, &custom) {
                     None => Ok(Err(Failure::new(
                         "invariant_custom_unknown",
@@ -945,7 +981,7 @@ impl Runner {
                         "arg": arg,
                     }),
                 )?;
-                adopt(instance, &reply)?;
+                adopt(instance, &reply);
                 verdict(reply.get("failure"))
             }
         }
@@ -977,7 +1013,7 @@ impl Runner {
                 "references": batch,
             }),
         )?;
-        adopt(instance, &reply)?;
+        adopt(instance, &reply);
         reply["failures"]
             .as_array()
             .into_iter()
@@ -1008,18 +1044,32 @@ impl Runner {
         to: &str,
     ) -> Result<&'a Transition> {
         let def = &workflow.pinned.def;
-        let (id, from) = (instance.id.clone(), instance.phase.clone());
+        let (id, from) = (instance.text("id"), instance.text("phase"));
+        let phase = instance.get("phase").and_then(Value::as_str);
         let transition = def
             .transitions
             .iter()
-            .find(|t| t.from == from && t.to == to)
+            .find(|t| Some(t.from.as_str()) == phase && t.to == to)
             .ok_or_else(|| {
+                let target = Value::from(to);
                 CoreError::new(
                     ErrorCode::TransitionNotFound,
                     format!("Workflow instance '{id}' cannot transition from '{from}' to '{to}'."),
-                    json!({ "id": id, "from": from, "to": to }),
+                    jsv::object(&[
+                        ("id", instance.get("id")),
+                        ("from", instance.get("phase")),
+                        ("to", Some(&target)),
+                    ]),
                 )
             })?;
+        let given_id = instance.get("id").cloned();
+        // `{ id, from: transition.from, to: transition.to }`, without an absent id.
+        let about = |mut details: Value| {
+            if let (Some(given), Some(map)) = (&given_id, details.as_object_mut()) {
+                map.shift_insert(0, "id".to_owned(), given.clone());
+            }
+            details
+        };
 
         // Every reference needs an owner before anything is evaluated or run.
         let mut batch: Vec<String> = Vec::new();
@@ -1033,7 +1083,7 @@ impl Runner {
                     format!(
                         "Workflow instance '{id}' cannot transition from '{from}' to '{to}': invariant '{reference}' is not registered."
                     ),
-                    json!({ "id": id, "from": from, "to": to, "invariant": reference }),
+                    about(json!({ "from": from, "to": to, "invariant": reference })),
                 ));
             }
             if !batch.contains(reference) {
@@ -1071,14 +1121,13 @@ impl Runner {
                         "Workflow instance '{id}' cannot transition from '{from}' to '{to}': {}",
                         failure.message
                     ),
-                    json!({
-                        "id": id,
+                    about(json!({
                         "from": from,
                         "to": to,
                         "invariant": reference,
                         "invariantCode": failure.code,
                         "invariantDetails": failure.details,
-                    }),
+                    })),
                 ));
             }
         }
@@ -1091,19 +1140,24 @@ impl Runner {
         let workflow = self.resolve(&current)?;
         let transition = self.check_transition(&workflow, &mut current, to)?;
         let key = transition.key();
-        let mode = current
-            .gate_config
-            .get(&key)
-            .and_then(|mode| GateMode::deserialize(mode).ok())
-            .unwrap_or(transition.default_gate);
-        let satisfied = current
-            .satisfied_gates
-            .iter()
-            .flatten()
-            .any(|g| g.transition_key == key);
-        if mode == GateMode::Hitl && !satisfied {
-            let open = current.open_gates.iter().flatten();
-            let (saved, events) = if open.clone().any(|g| g.transition_key == key) {
+        let chosen = jsv::read(current.get("gateConfig"), &key)?;
+        let mode = match chosen.as_deref() {
+            None | Some(Value::Null) => Some(transition.default_gate),
+            Some(Value::String(mode)) => GateMode::deserialize(Value::from(mode.as_str())).ok(),
+            Some(_) => None,
+        };
+        let satisfied = || -> Result<bool> {
+            let done = listed(
+                &current,
+                "satisfiedGates",
+                "(t.satisfiedGates ?? [])",
+                "find",
+            )?;
+            Ok(gate_with(done, "transitionKey", &key)?.is_some())
+        };
+        if mode == Some(GateMode::Hitl) && !satisfied()? {
+            let open = listed(&current, "openGates", "(t.openGates ?? [])", "find")?;
+            let (saved, events) = if gate_with(open, "transitionKey", &key)?.is_some() {
                 (current, Vec::new())
             } else {
                 let gate = Gate {
@@ -1115,14 +1169,12 @@ impl Runner {
                     kind: key,
                     issued_at: self.now()?,
                 };
-                let event = self.event(
-                    self.now()?,
-                    "gate.deferred",
-                    encode(&gate)?,
-                    last_hash(&current),
-                )?;
-                let mut next = current.clone();
-                next.open_gates.get_or_insert_with(Vec::new).push(gate);
+                let gate = encode(&gate)?;
+                let mut gates = open.to_vec();
+                gates.push(gate.clone());
+                let prev = last_hash(&current, "t.events")?;
+                let event = self.event(self.now()?, "gate.deferred", gate, prev)?;
+                let next = with(&current, "openGates", Value::Array(gates));
                 let events = vec![event];
                 (self.commit(&current, &events, next)?, events)
             };
@@ -1132,41 +1184,45 @@ impl Runner {
             return Ok(outcome);
         }
 
-        let mut next = current.clone();
-        next.phase = to.to_owned();
-        let open = next.open_gates.get_or_insert_with(Vec::new);
-        open.retain(|g| g.transition_key != key);
-        let done = next.satisfied_gates.get_or_insert_with(Vec::new);
-        done.retain(|g| g.transition_key != key);
+        let mut next = with(&current, "phase", Value::from(to));
+        for (field, callee) in [
+            ("openGates", "(i.openGates ?? [])"),
+            ("satisfiedGates", "(i.satisfiedGates ?? [])"),
+        ] {
+            let gates = listed(&next, field, callee, "filter")?;
+            let rest = gates_without(gates, "transitionKey", &key)?;
+            next = with(&next, field, Value::Array(rest));
+        }
         if let Some(artifacts) = self.render_artifacts(&workflow, &next)? {
-            next.artifacts = artifacts;
+            next = with(&next, "artifacts", Value::Array(artifacts));
         }
         let mut events = Vec::new();
-        let mut prev = last_hash(&current);
+        let mut prev = last_hash(&current, "t.events")?;
+        let from = transition.from.as_str();
         // No person reviewed a gate the definition asked one for.
-        if mode == GateMode::FullAuto && transition.default_gate == GateMode::Hitl {
+        if mode == Some(GateMode::FullAuto) && transition.default_gate == GateMode::Hitl {
             let event = self.event(
                 self.now()?,
                 "gate.auto_acked",
                 json!({
                     "transitionKey": key,
-                    "from": current.phase,
+                    "from": from,
                     "to": to,
                     "defaultGate": transition.default_gate,
                 }),
                 prev,
             )?;
-            prev = event.hash.clone();
+            prev = Value::from(event.hash.as_str());
             events.push(event);
         }
         events.push(self.event(
             self.now()?,
             "phase.advanced",
-            json!({ "from": current.phase, "to": to }),
+            json!({ "from": from, "to": to }),
             prev,
         )?);
         let saved = self.commit(&current, &events, next)?;
-        let followups = follow_ups(&workflow.pinned.def, &saved);
+        let followups = follow_ups(&workflow.pinned.def, &saved)?;
         let mut outcome = Outcome::instance(saved, events);
         outcome.interview_followups = Some(followups);
         Ok(outcome)
@@ -1183,39 +1239,64 @@ impl Runner {
             .artifact_templates
             .iter()
             .flatten()
-            .filter(|(_, t)| t.phase.as_ref().is_none_or(|p| p == &advanced.phase))
+            .filter(|(_, t)| {
+                let phase = advanced.get("phase").and_then(Value::as_str);
+                t.phase.as_ref().is_none_or(|p| Some(p.as_str()) == phase)
+            })
             .collect();
         if eligible.is_empty() {
             return Ok(None);
         }
-        // A run written under an id that is no file name is refused before an
-        // artifact of it is written.
-        check_id(&advanced.id)?;
-        let skill = advanced
-            .skill_path
-            .as_ref()
-            .map(|r| self.skill_root(r))
+        let reference = advanced.get("skillPath");
+        let skill = if jsv::truthy(reference) {
+            Some(self.skill_root(reference)?)
+        } else {
+            None
+        };
+        let skill = skill
+            .filter(|path| !path.as_os_str().is_empty())
             .ok_or_else(|| {
                 CoreError::new(
                     ErrorCode::TemplateSourceMissing,
                     "Workflows that declare artifactTemplates must be loaded via path-mode (skillPath).",
-                    json!({ "defName": advanced.def_name, "phase": advanced.phase }),
+                    jsv::object(&[
+                        ("defName", advanced.get("defName")),
+                        ("phase", advanced.get("phase")),
+                    ]),
                 )
             })?;
+        // A run written under an id that is no file name is refused before an
+        // artifact of it is written.
+        check_id(&advanced.text("id"))?;
         let scope = Scope {
-            instance: json!({
-                "id": advanced.id,
-                "phase": advanced.phase,
-                "defName": advanced.def_name,
-            }),
-            items: template::index_items(&advanced.items),
+            instance: jsv::object(&[
+                ("id", advanced.get("id")),
+                ("phase", advanced.get("phase")),
+                ("defName", advanced.get("defName")),
+            ]),
+            items: template::index_items(advanced.get("items"))?,
             now: self.now()?,
             uuid: self.new_id()?,
         };
         // Records that do not have the record shape are dropped.
-        let mut prior: IndexMap<String, ArtifactRecord> = advanced
-            .artifacts
+        let recorded = match advanced.get("artifacts") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(records)) => records.clone(),
+            Some(Value::String(_)) => Vec::new(),
+            Some(other) => {
+                let kind = match other {
+                    Value::Bool(b) => format!("boolean {b}"),
+                    Value::Number(n) => format!("number {}", json::number(n)),
+                    _ => "object".to_owned(),
+                };
+                return Err(CoreError::command_failed(format!(
+                    "{kind} is not iterable (cannot read property Symbol(Symbol.iterator))"
+                )));
+            }
+        };
+        let mut prior: IndexMap<String, ArtifactRecord> = recorded
             .iter()
+            .filter(|v| v.is_object())
             .filter_map(|v| json::typed::<ArtifactRecord>(v.clone()).ok())
             .map(|r| (r.template_id.clone(), r))
             .collect();
@@ -1255,9 +1336,14 @@ impl Runner {
         let current = self.store.get(id)?;
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
-        let interview = def
-            .interviews
-            .as_ref()
+        let declared = def.interviews.as_ref();
+        if declared.is_some_and(|all| !all.contains_key(interview_id))
+            && jsv::inherited(interview_id).is_some()
+        {
+            // The inherited member is taken for an interview without questions.
+            return Err(CoreError::command_failed("e.questions is not iterable"));
+        }
+        let interview = declared
             .and_then(|all| all.get(interview_id))
             .ok_or_else(|| {
                 CoreError::new(
@@ -1276,14 +1362,10 @@ impl Runner {
         let answers = &object_keys(answers)?;
         validate_answers(interview, answers)?;
 
-        let position = current
-            .items
-            .get(item_type)
-            .and_then(Value::as_array)
-            .and_then(|list| list.iter().position(|c| item_id(c) == Some(interview_id)));
-        let existing = position
-            .and_then(|i| items_of(&current, item_type).get(i))
-            .and_then(Value::as_object);
+        let list = items_of(&current, item_type)?;
+        let list = jsv::array(Some(list.as_ref()), "o", "findIndex")?;
+        let position = list.iter().position(|c| item_id(c) == Some(interview_id));
+        let existing = position.and_then(|i| list[i].as_object());
         let answered_at = self.now()?;
         let mut item = match existing {
             Some(existing) if merge => existing.clone(),
@@ -1308,12 +1390,12 @@ impl Runner {
             return Ok(Outcome::instance(current, Vec::new()));
         }
 
-        let mut next = current.clone();
-        let list = list_of(&mut next, item_type)?;
-        match position.and_then(|i| list.get_mut(i)) {
-            Some(slot) => *slot = Value::Object(item),
+        let mut list = list.clone();
+        match position {
+            Some(at) => list[at] = Value::Object(item),
             None => list.push(Value::Object(item)),
         }
+        let next = with_items(&current, item_type, list);
         let event = self.event(
             answered_at,
             "interview.answers_recorded",
@@ -1323,7 +1405,7 @@ impl Runner {
                 "itemId": interview_id,
                 "merge": merge,
             }),
-            last_hash(&current),
+            last_hash(&current, "t.events")?,
         )?;
         let events = vec![event];
         let saved = self.commit(&current, &events, next)?;
@@ -1353,18 +1435,21 @@ impl Runner {
         let mut current = self.store.get(id)?;
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
-        let recipe = def
-            .recipes
-            .as_ref()
-            .and_then(|all| all.get(name))
-            .ok_or_else(|| {
-                let available: Vec<&String> = def.recipes.iter().flat_map(IndexMap::keys).collect();
-                CoreError::new(
-                    ErrorCode::RecipeNotFound,
-                    format!("Workflow recipe '{name}' was not found on '{}'.", def.name),
-                    json!({ "id": id, "recipe": name, "available": available }),
-                )
-            })?;
+        let declared = def.recipes.as_ref();
+        if declared.is_some_and(|all| !all.contains_key(name)) && jsv::inherited(name).is_some() {
+            // The inherited member is taken for a recipe without steps.
+            return Err(CoreError::command_failed(
+                "Cannot read properties of undefined (reading 'entries')",
+            ));
+        }
+        let recipe = declared.and_then(|all| all.get(name)).ok_or_else(|| {
+            let available: Vec<&String> = def.recipes.iter().flat_map(IndexMap::keys).collect();
+            CoreError::new(
+                ErrorCode::RecipeNotFound,
+                format!("Workflow recipe '{name}' was not found on '{}'.", def.name),
+                json!({ "id": id, "recipe": name, "available": available }),
+            )
+        })?;
         let mut events = Vec::new();
         let mut steps = Vec::new();
         let mut followups = None;
@@ -1382,8 +1467,9 @@ impl Runner {
             if let Envelope::Completed(completed) = result {
                 events.extend(completed.events);
                 followups = completed.interview_followups.or(followups);
-                if let Some(instance) = completed.data.instance() {
-                    current = instance.clone();
+                let data = encode(&completed.data)?;
+                if run_of(&data).is_some() {
+                    current = Instance(data);
                 }
             }
             if !ok {
@@ -1409,25 +1495,19 @@ impl Runner {
     }
 
     fn envelope(&self, command: &'static str, outcome: Result<Outcome>) -> Envelope {
-        match outcome {
-            Ok(outcome) => match outcome.data.instance().cloned() {
-                Some(instance) => complete(command, outcome, &instance, true),
-                None => failure(
-                    command,
-                    CoreError::command_failed("command produced no run"),
-                ),
-            },
+        match outcome.and_then(|outcome| complete(command, outcome)) {
+            Ok(envelope) => envelope,
             Err(error) => failure(command, error),
         }
     }
+}
 
-    /// An envelope whose payload is about a run without being one.
-    fn summarized(&self, command: &'static str, outcome: Result<(Outcome, Instance)>) -> Envelope {
-        match outcome {
-            Ok((outcome, instance)) => complete(command, outcome, &instance, false),
-            Err(error) => failure(command, error),
-        }
-    }
+/// The value as the envelope takes it for a run: an object with a string id
+/// and phase.
+fn run_of(data: &Value) -> Option<&Map<String, Value>> {
+    let run = data.as_object()?;
+    let text = |field: &str| run.get(field).is_some_and(Value::is_string);
+    (text("id") && text("phase")).then_some(run)
 }
 
 #[implements("FR-011-AC-2", "FR-011-AC-4")]
@@ -1453,76 +1533,77 @@ fn failure(command: &'static str, error: CoreError) -> Envelope {
     }))
 }
 
-/// `is_run` says the payload is the run itself, which adds its gates,
-/// definition hash and gate-aware next actions.
+/// A payload that is itself a run adds its gates, definition hash and
+/// gate-aware next actions.
 #[implements("FR-011-AC-3")]
-fn complete(
-    command: &'static str,
-    outcome: Outcome,
-    instance: &Instance,
-    is_run: bool,
-) -> Envelope {
-    let id = &instance.id;
-    let open = instance
-        .open_gates
-        .iter()
-        .flatten()
-        .next()
-        .filter(|_| is_run);
-    let satisfied = instance
-        .satisfied_gates
-        .iter()
-        .flatten()
-        .next()
-        .filter(|_| is_run && command == "ack");
+fn complete(command: &'static str, outcome: Outcome) -> Result<Envelope> {
+    let data = encode(&outcome.data)?;
+    let run = run_of(&data);
+    let summary = outcome.run.summary();
+    // `run?.field ?? summary.field`.
+    let field = |name: &str| {
+        run.and_then(|r| r.get(name))
+            .filter(|v| !v.is_null())
+            .or_else(|| summary.get(name))
+            .cloned()
+    };
+    let id = jsv::string(field("id").as_ref());
     let status = || NextAction {
         command: format!("ix-flow status {id}"),
         description: "Inspect current workflow state.",
         required_for: None,
     };
-    let retry = |to: &str| NextAction {
+    let first = |name: &str| -> Option<Value> {
+        let gates = run?.get(name);
+        let gate = jsv::prop(gates, "0")?.into_owned();
+        jsv::truthy(Some(&gate)).then_some(gate)
+    };
+    let of = |gate: &Value, name: &str| jsv::string(jsv::prop(Some(gate), name).as_deref());
+    let retry = |to: String| NextAction {
         command: format!("ix-flow advance {id} {to}"),
         description: "Retry the deferred transition after acknowledgement.",
         required_for: None,
     };
-    let next_actions = if let Some(gate) = open {
+    let next_actions = if let Some(gate) = first("openGates") {
+        let to = of(&gate, "to");
         vec![
             NextAction {
-                command: format!("ix-flow ack {id} {} --reviewer <user>", gate.token),
+                command: format!("ix-flow ack {id} {} --reviewer <user>", of(&gate, "token")),
                 description: "Record human approval to complete the deferred transition.",
-                required_for: Some(format!("advance to {}", gate.to)),
+                required_for: Some(format!("advance to {to}")),
             },
-            retry(&gate.to),
+            retry(to),
         ]
-    } else if let Some(gate) = satisfied {
-        vec![retry(&gate.to)]
+    } else if let Some(gate) = first("satisfiedGates").filter(|_| command == "ack") {
+        vec![retry(of(&gate, "to"))]
     } else {
         vec![status()]
     };
-    // A run that is an array has none of the fields reported about a run.
-    let run = (!shapes::is_array(&instance.extra)).then_some(instance);
-    Envelope::Completed(Box::new(Completed {
+    let open_gates = run
+        .and_then(|r| r.get("openGates"))
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let def_hash = run.and_then(|r| r.get("defHash")).cloned();
+    let is_run = run.is_some();
+    Ok(Envelope::Completed(Box::new(Completed {
         ok: outcome.ok,
         command,
-        instance_id: run.map(|r| r.id.clone()),
+        instance_id: field("id"),
         state: outcome.state,
-        summary: run.map(Instance::summary),
+        current_phase: field("phase"),
+        state_version: field("stateVersion"),
+        summary,
         data: outcome.data,
         events: outcome.events,
         error: outcome.error,
         recipe_steps: outcome.recipe_steps,
         interview_followups: outcome.interview_followups,
-        current_phase: run.map(|r| r.phase.clone()),
-        transitions_available: run.filter(|_| is_run).map(|_| Vec::new()),
-        open_gates: if is_run {
-            instance.open_gates.clone().unwrap_or_default()
-        } else {
-            Vec::new()
-        },
-        state_version: run.map(|r| r.state_version),
-        def_hash: run.filter(|_| is_run).map(|r| r.def_hash.clone()),
+        transitions_available: is_run.then(Vec::new),
+        open_gates,
+        def_hash,
         cli_version: version(),
         next_action_commands: next_actions.iter().map(|a| a.command.clone()).collect(),
         next_actions,
-    }))
+    })))
 }

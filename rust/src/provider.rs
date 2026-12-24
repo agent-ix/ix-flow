@@ -14,6 +14,7 @@ use crate::error::{CoreError, ErrorCode, Result};
 use crate::instance::Instance;
 use crate::invariants::{Failure, Verdict};
 use crate::json;
+use crate::jsv;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 1024 * 1024;
@@ -159,21 +160,23 @@ impl Provider {
             CoreError::new(code, message, json!({ "command": shown }))
         };
         let malformed = |message: &str| fail(ErrorCode::InvariantProviderOutputMalformed, message);
-        let encode = |e: serde_json::Error| CoreError::command_failed(e.to_string());
+        let shown_instance = jsv::object(&[
+            ("defName", instance.get("defName")),
+            ("items", instance.get("items")),
+            ("gateConfig", instance.get("gateConfig")),
+        ]);
+        let key = Value::from(transition_key);
+        let run = jsv::object(&[
+            ("instance_id", instance.get("id")),
+            ("state_version", instance.get("stateVersion")),
+            ("state", instance.get("phase")),
+            ("transition_key", Some(&key)),
+        ]);
         let request = json!({
             "protocol": self.declaration.request_protocol,
             "invariants": invariants,
-            "instance": {
-                "defName": instance.def_name,
-                "items": serde_json::to_value(&instance.items).map_err(encode)?,
-                "gateConfig": serde_json::to_value(&instance.gate_config).map_err(encode)?,
-            },
-            "run": {
-                "instance_id": instance.id,
-                "state_version": instance.state_version,
-                "state": instance.phase,
-                "transition_key": transition_key,
-            },
+            "instance": shown_instance,
+            "run": run,
             "evaluated_at": evaluated_at,
         });
         let child = Command::new(&command)

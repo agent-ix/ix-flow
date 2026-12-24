@@ -12,15 +12,15 @@ use serde_json::{json, Map, Value};
 use crate::definition::{Definition, Interview, Pinned};
 use crate::envelope::Envelope;
 use crate::error::{CoreError, Result};
-use crate::event::{Actor, Event};
+use crate::event::Actor;
 use crate::instance::{Instance, TargetRef};
 use crate::invariants::{built_in, run_built_in, Built, Facts};
 use crate::js::{answer, request, Peer};
 use crate::json;
+use crate::jsv;
 use crate::package;
 use crate::runner::{AckInput, CreateInput, Runner, Source};
 use crate::schema;
-use crate::shapes;
 use crate::skill::{Batch, Script, Workflow};
 use crate::store::{Runs, Store};
 use crate::template;
@@ -74,27 +74,26 @@ impl Runs for HostStore {
     }
 
     fn get(&self, id: &str) -> Result<Instance> {
-        let mut run = self.0.call("store.get", json!({ "id": id }))?;
-        shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
-        decode(run)
+        self.0.call("store.get", json!({ "id": id })).map(Instance)
     }
 
     fn append_and_save(
         &self,
-        id: &str,
-        events: &[Event],
+        id: Option<&Value>,
+        events: &[Value],
         next: Instance,
-        expected: u64,
+        expected: Option<&Value>,
     ) -> Result<()> {
+        let events = Value::from(events.to_vec());
         self.0
             .call(
                 "store.appendAndSave",
-                json!({
-                    "id": id,
-                    "events": encode(&events)?,
-                    "state": encode(&next)?,
-                    "expectedVersion": expected,
-                }),
+                jsv::object(&[
+                    ("id", id),
+                    ("events", Some(&events)),
+                    ("state", Some(&next.0)),
+                    ("expectedVersion", expected),
+                ]),
             )
             .map(drop)
     }
@@ -302,57 +301,34 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
-/// One field of a run, read as a run file's is.
-fn decode_run<T: serde::de::DeserializeOwned + serde::Serialize>(
-    mut run: Value,
-    field: &str,
-) -> Result<T> {
-    shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
-    decode(run[field].take())
-}
-
-/// A built-in condition, for JavaScript code that calls one. It decodes only
+/// A built-in condition, for JavaScript code that calls one. It reads only
 /// what the condition reads, as the TypeScript condition does.
 fn invariant(asked: &Value) -> Result<Value> {
     let name = built_in(text(asked, "name"))
         .ok_or_else(|| CoreError::command_failed("unknown built-in invariant"))?;
     let arg = text(asked, "arg");
     let instance = &asked["instance"];
-    let list = |key: &str| {
-        instance[key]
-            .as_array()
-            .ok_or_else(|| CoreError::command_failed(format!("the run has no {key} list")))
-    };
-    let mut links: &[Value] = &[];
-    let mut open_questions = 0;
     let mut interview: Option<Interview> = None;
-    let mut items = Default::default();
-    match name {
-        "acyclic" => links = list("links")?,
-        "no_open_questions" => open_questions = list("openQuestions")?.len(),
-        _ => {
-            if let Some(given) = asked["definition"]["interviews"].get(arg) {
-                let wrapped = json!({ "interviews": { "asked": given } });
-                let mut read = schema::readable(wrapped);
-                interview = Some(decode(read["interviews"]["asked"].take())?);
-                items = decode_run(json!({ "items": instance["items"] }), "items")?;
-            }
+    if name == "interview.complete" {
+        if let Some(given) = asked["definition"]["interviews"].get(arg) {
+            let wrapped = json!({ "interviews": { "asked": given } });
+            let mut read = schema::readable(wrapped);
+            interview = Some(decode(read["interviews"]["asked"].take())?);
         }
     }
     let facts = Facts {
-        links,
-        open_questions,
+        links: instance.get("links"),
+        open_questions: instance.get("openQuestions"),
         interview: interview.as_ref(),
-        items: &items,
+        items: instance.get("items"),
         arg,
     };
-    match run_built_in(name, &facts) {
+    match run_built_in(name, &facts)? {
         Built::Verdict(Ok(())) => Ok(json!({ "result": true })),
         Built::Verdict(Err(refused)) => Ok(json!({
             "result": { "ok": false, "code": refused.code, "details": refused.details },
         })),
         Built::Delegate(custom) => Ok(json!({ "delegate": custom })),
-        Built::Broken(why) => Err(CoreError::command_failed(why)),
     }
 }
 
@@ -362,18 +338,17 @@ fn commit(asked: &Value, cwd: &Path) -> Result<()> {
     let root = template::resolve(cwd, Path::new(text(asked, "stateDir")));
     let store = Store::new(root);
     if text(asked, "operation") == "create" {
-        let mut run = asked["instance"].clone();
-        shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
-        return store.create(&decode(run)?);
+        return store.create(&Instance(asked["instance"].clone()));
     }
-    let events: Vec<Event> = decode_run(json!({ "events": asked["events"] }), "events")?;
-    let mut state = asked["state"].clone();
-    shapes::read_run(&mut state).map_err(CoreError::command_failed)?;
-    let next: Instance = decode(state)?;
-    let expected = asked["expectedVersion"]
-        .as_u64()
-        .ok_or_else(|| CoreError::command_failed("expectedVersion is required"))?;
-    store.append_and_save(text(asked, "id"), &events, next, expected)
+    let events = asked["events"]
+        .as_array()
+        .ok_or_else(|| CoreError::command_failed("events are required"))?;
+    store.append_and_save(
+        asked.get("id"),
+        events,
+        Instance(asked["state"].clone()),
+        asked.get("expectedVersion"),
+    )
 }
 
 /// Runs a hidden command; `None` when `command` is not one.

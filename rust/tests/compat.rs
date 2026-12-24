@@ -40,7 +40,12 @@ fn a_typescript_run_file_round_trips_byte_for_byte() {
         let instance: Instance = serde_json::from_str(&text).expect("run file");
         let value = serde_json::to_value(&instance).expect("value");
         assert_eq!(format!("{}\n", ix_flow::json::pretty(&value)), text, "{id}");
-        assert!(ix_flow::event::verify_chain(&instance.events).ok, "{id}");
+        let events = instance
+            .get("events")
+            .and_then(|e| e.as_array())
+            .expect("events");
+        let chain = ix_flow::event::verify_chain(events).expect("chain");
+        assert!(chain.ok, "{id}");
     }
 }
 

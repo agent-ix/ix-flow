@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::event::{ChainVerification, Event};
-use crate::instance::{Gate, Instance, Summary};
+use crate::instance::Instance;
 use crate::json;
 
 /// A follow-up question raised by an answer.
@@ -68,9 +68,9 @@ pub struct Edge {
 /// A run with its phase graph.
 #[derive(Debug, Clone, Serialize)]
 pub struct Progress {
-    /// The run.
+    /// The run's own properties.
     #[serde(flatten)]
-    pub instance: Instance,
+    pub run: Map<String, Value>,
     /// Phases of the pinned definition, as they were given.
     pub phases: Value,
     /// Transitions of the pinned definition.
@@ -85,36 +85,17 @@ pub enum Data {
     Instance(Box<Instance>),
     /// A run and its graph.
     Progress(Box<Progress>),
-    /// A log.
-    Events(Vec<Event>),
+    /// What the run holds as its log.
+    Log(Value),
     /// A chain check.
     Chain(ChainVerification),
     /// Nothing: the field asked of the run was not there.
     Absent,
 }
 
-fn summary_or_empty<S: serde::Serializer>(
-    summary: &Option<Summary>,
-    to: S,
-) -> Result<S::Ok, S::Error> {
-    match summary {
-        Some(summary) => summary.serialize(to),
-        None => to.collect_map(std::iter::empty::<(String, ())>()),
-    }
-}
-
 impl Data {
     fn is_absent(&self) -> bool {
         matches!(self, Self::Absent)
-    }
-
-    /// The run inside, if the payload is one.
-    pub fn instance(&self) -> Option<&Instance> {
-        match self {
-            Self::Instance(instance) => Some(instance),
-            Self::Progress(progress) => Some(&progress.instance),
-            Self::Events(_) | Self::Chain(_) | Self::Absent => None,
-        }
     }
 }
 
@@ -127,7 +108,7 @@ pub struct Completed {
     pub command: &'static str,
     /// Run id.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub instance_id: Option<String>,
+    pub instance_id: Option<Value>,
     /// Coarse outcome.
     pub state: &'static str,
     /// Payload.
@@ -135,9 +116,8 @@ pub struct Completed {
     pub data: Data,
     /// Events this command appended.
     pub events: Vec<Event>,
-    /// Run summary; empty when the run has no fields to sum up.
-    #[serde(serialize_with = "summary_or_empty")]
-    pub summary: Option<Summary>,
+    /// The run's id, name, definition, phase and version, those it has.
+    pub summary: Value,
     /// Failure inside a recipe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
@@ -149,18 +129,18 @@ pub struct Completed {
     pub interview_followups: Option<Vec<FollowUp>>,
     /// Phase after the command.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_phase: Option<String>,
+    pub current_phase: Option<Value>,
     /// Reserved; always empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transitions_available: Option<Vec<String>>,
     /// Gates waiting for approval.
-    pub open_gates: Vec<Gate>,
+    pub open_gates: Value,
     /// Concurrency version.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub state_version: Option<u64>,
+    pub state_version: Option<Value>,
     /// Pinned definition hash.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub def_hash: Option<String>,
+    pub def_hash: Option<Value>,
     /// Version of this program.
     pub cli_version: &'static str,
     /// Suggested commands.

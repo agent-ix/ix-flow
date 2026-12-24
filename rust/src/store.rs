@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
 use crate::error::{node_message, CoreError, ErrorCode, Result};
-use crate::event::Event;
-use crate::instance::{Instance, Summary};
+use crate::instance::Instance;
 use crate::js::explain;
 use crate::json;
-use crate::shapes;
+use crate::jsv;
 
 /// Where runs live: the local files, or a host's own store.
 pub trait Runs {
@@ -23,12 +22,15 @@ pub trait Runs {
     fn get(&self, id: &str) -> Result<Instance>;
     /// Appends `events` and replaces the run's state with `next`, if the
     /// stored version is still `expected`.
+    ///
+    /// `id` and `expected` are the fields of the run as it was read, which may
+    /// be absent or of any type.
     fn append_and_save(
         &self,
-        id: &str,
-        events: &[Event],
+        id: Option<&Value>,
+        events: &[Value],
         next: Instance,
-        expected: u64,
+        expected: Option<&Value>,
     ) -> Result<()>;
 }
 
@@ -43,10 +45,10 @@ impl Runs for Store {
 
     fn append_and_save(
         &self,
-        id: &str,
-        events: &[Event],
+        id: Option<&Value>,
+        events: &[Value],
         next: Instance,
-        expected: u64,
+        expected: Option<&Value>,
     ) -> Result<()> {
         Store::append_and_save(self, id, events, next, expected)
     }
@@ -130,15 +132,13 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        let mut parsed = json::parse_stored(&text).map_err(|e| {
+        let parsed = json::parse_stored(&text).map_err(|e| {
             CoreError::command_failed(
                 explain("json", &text).unwrap_or_else(|| format!("{}: {e}", path.display())),
             )
         })?;
-        let instance: Instance = shapes::read_run(&mut parsed)
-            .and_then(|()| json::typed(parsed))
-            .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
-        Ok(Some(instance))
+        // A file holding `null`, `false`, `0` or `""` counts as no run.
+        Ok(jsv::truthy(Some(&parsed)).then_some(Instance(parsed)))
     }
 
     /// Reads a run.
@@ -156,22 +156,18 @@ impl Store {
     /// Writes a new run; an existing id is refused.
     #[implements("FR-021-AC-2")]
     pub fn create(&self, instance: &Instance) -> Result<()> {
-        self.maybe_get(&instance.id)?;
+        let given = instance.get("id");
+        let id = jsv::string(given);
+        self.maybe_get(&id)?;
         let _lock = self.lock()?;
-        if let Some(existing) = self.maybe_get(&instance.id)? {
-            if shapes::is_array(&existing.extra) {
-                return Err(CoreError::new(
-                    ErrorCode::StateVersionMismatch,
-                    format!(
-                        "Workflow instance '{}' has version undefined, expected 0.",
-                        instance.id
-                    ),
-                    json!({ "id": instance.id, "expectedVersion": 0 }),
-                ));
-            }
-            return Err(conflict(&instance.id, 0, existing.state_version));
+        if let Some(existing) = self.maybe_get(&id)? {
+            return Err(conflict(
+                given,
+                Some(&Value::from(0)),
+                existing.get("stateVersion"),
+            ));
         }
-        write_json(&self.instance_path(&instance.id), instance)?;
+        write_json(&self.instance_path(&id), instance)?;
         self.write_index()
     }
 
@@ -182,35 +178,50 @@ impl Store {
     #[implements("FR-021-AC-1", "FR-021-AC-3", "FR-023-AC-8")]
     pub fn append_and_save(
         &self,
-        id: &str,
-        events: &[Event],
-        mut next: Instance,
-        expected: u64,
+        id: Option<&Value>,
+        events: &[Value],
+        next: Instance,
+        expected: Option<&Value>,
     ) -> Result<()> {
-        self.maybe_get(id)?;
+        let name = jsv::string(id);
+        self.maybe_get(&name)?;
         let _lock = self.lock()?;
-        let current = self.get(id)?;
-        if current.state_version != expected {
-            return Err(conflict(id, expected, current.state_version));
+        let current = self.get(&name).map_err(|mut e| {
+            // The error reports the id as the run holds it, which need not be
+            // a string.
+            if e.code == ErrorCode::InstanceNotFound {
+                match id {
+                    Some(id) => e.details.insert("id".to_owned(), id.clone()),
+                    None => e.details.shift_remove("id"),
+                };
+            }
+            e
+        })?;
+        if !jsv::same(current.get("stateVersion"), expected) {
+            return Err(conflict(id, expected, current.get("stateVersion")));
         }
-        next.id = id.to_owned();
-        next.events = current.events;
-        next.events.extend_from_slice(events);
-        next.state_version = expected + 1;
-        write_json(&self.instance_path(id), &next)?;
+        let mut log = jsv::elements(current.get("events"), "i.events")?;
+        log.extend_from_slice(events);
+        let mut run = jsv::spread(Some(&next.0));
+        match id {
+            Some(id) => {
+                run.insert("id".to_owned(), id.clone());
+            }
+            None => {
+                run.shift_remove("id");
+            }
+        }
+        run.insert("events".to_owned(), Value::Array(log));
+        run.insert("stateVersion".to_owned(), jsv::plus_one(expected));
+        write_json(&self.instance_path(&name), &Value::Object(run))?;
         self.write_index()
     }
 
-    /// The entries of the current index; those that do not read are dropped.
-    fn listed(&self) -> Vec<Summary> {
+    /// The entries of the current index.
+    fn listed(&self) -> Vec<Value> {
         let text = fs::read_to_string(self.root.join("index.json")).unwrap_or_default();
         let index = json::parse_stored(&text).unwrap_or_default();
-        index["instances"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| json::typed(entry.clone()).ok())
-            .collect()
+        index["instances"].as_array().cloned().unwrap_or_default()
     }
 
     #[implements("FR-012-AC-1")]
@@ -221,39 +232,75 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(io_error(&dir, &e)),
         };
+        let mut names = Vec::new();
+        for entry in entries {
+            names.push(entry.map_err(|e| io_error(&dir, &e))?.file_name());
+        }
+        // Node lists a directory in byte order.
+        names.sort_unstable();
         let listed = self.listed();
         let mut summaries = Vec::new();
-        for entry in entries {
-            let name = entry.map_err(|e| io_error(&dir, &e))?.file_name();
+        for name in names {
             let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
                 continue;
             };
             // The index is derived: one unreadable run must not fail the
             // write that already happened. It keeps the entry it had.
             match self.maybe_get(id) {
-                // An array holds no summary.
-                Ok(Some(instance)) if shapes::is_array(&instance.extra) => {}
                 Ok(Some(instance)) => summaries.push(instance.summary()),
                 Ok(None) => {}
-                Err(_) => summaries.extend(listed.iter().find(|s| s.id == id).cloned()),
+                Err(_) => summaries.extend(
+                    listed
+                        .iter()
+                        .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+                        .cloned(),
+                ),
             }
         }
-        match collator() {
-            Some(order) => summaries.sort_by(|a, b| order.compare(&a.id, &b.id)),
-            None => summaries.sort_by(|a, b| a.id.cmp(&b.id)),
-        }
-        write_json(
-            &self.root.join("index.json"),
-            &json!({ "instances": summaries }),
-        )
+        sort_by_id(&mut summaries)?;
+        let mut index = Map::new();
+        index.insert("instances".to_owned(), Value::Array(summaries));
+        write_json(&self.root.join("index.json"), &Value::Object(index))
     }
 }
 
-fn conflict(id: &str, expected: u64, actual: u64) -> CoreError {
+/// `summaries.sort((a, b) => a.id.localeCompare(b.id))`. The sort hands the
+/// comparison a later entry as `a`, so it fails when any but the first entry
+/// has no string id, and the first such entry names the failure.
+#[implements("FR-012-AC-1")]
+fn sort_by_id(summaries: &mut [Value]) -> Result<()> {
+    if let Some(entry) = summaries
+        .iter()
+        .skip(1)
+        .find(|s| !s.get("id").is_some_and(Value::is_string))
+    {
+        jsv::read(entry.get("id"), "localeCompare")?;
+        return Err(CoreError::command_failed(
+            "e.id.localeCompare is not a function",
+        ));
+    }
+    let id = |s: &Value| jsv::string(s.get("id"));
+    match collator() {
+        Some(order) => summaries.sort_by(|a, b| order.compare(&id(a), &id(b))),
+        None => summaries.sort_by_key(|s| id(s)),
+    }
+    Ok(())
+}
+
+fn conflict(id: Option<&Value>, expected: Option<&Value>, actual: Option<&Value>) -> CoreError {
     CoreError::new(
         ErrorCode::StateVersionMismatch,
-        format!("Workflow instance '{id}' has version {actual}, expected {expected}."),
-        json!({ "id": id, "expectedVersion": expected, "actualVersion": actual }),
+        format!(
+            "Workflow instance '{}' has version {}, expected {}.",
+            jsv::string(id),
+            jsv::string(actual),
+            jsv::string(expected)
+        ),
+        jsv::object(&[
+            ("id", id),
+            ("expectedVersion", expected),
+            ("actualVersion", actual),
+        ]),
     )
 }
 

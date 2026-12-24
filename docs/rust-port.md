@@ -177,11 +177,17 @@ As in the TypeScript runner:
 
 - A change to a run file whose stored `id` is not its file name is read from and
   written to the run that `id` names.
-- An array where a run file holds an object is read as the TypeScript runner
-  reads it, a field asked of it being undefined, and is written back as it was.
-  A run file that is itself an array is shown by `status`, `resume` and
-  `history`, and every other command on it fails with the TypeScript runner's
-  error.
+- A run file is not checked against a schema. A missing or wrong-typed field
+  reads as it does in JavaScript: it is undefined, or the command that uses it
+  fails with the TypeScript runner's error, and what a command does not touch is
+  written back as it was.
+- `index.json` lists such a file with the fields it has; a file without an `id`
+  collates as `undefined`. When an entry other than the first by file name has
+  no string `id`, a write saves its run and then fails, leaving the index as it
+  was.
+- A recipe, interview or item type named after a member every JavaScript object
+  inherits, such as `constructor`, `toString` or `__proto__`, and not declared
+  or held, fails with the TypeScript runner's error.
 - A `__proto__` key in `SKILL.md` or `def.yaml` is read. As there, it is not
   part of the definition hash, and its entry in `itemSchemas`, `linkSchemas`,
   `artifactTemplates`, `interviews`, `recipes` or a step's `answers` is left out
@@ -199,9 +205,6 @@ Other differences:
   call and the path. The writer lock is the native runner's own file, so a
   failure to open it has no TypeScript counterpart.
 - Aliases in YAML are limited as the TypeScript library limits them.
-- A run file that is itself an array has no summary and is left out of
-  `index.json`. The TypeScript runner can fail while sorting such an index,
-  after it has written another run.
 - A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,
   `LC_MESSAGES` or `LANG`.

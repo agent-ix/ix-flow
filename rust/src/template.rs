@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use indexmap::IndexMap;
 use ix_trace_rs::implements;
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
@@ -13,6 +12,7 @@ use crate::definition::ArtifactTemplate;
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::event::sha256_hex;
 use crate::json;
+use crate::jsv;
 
 /// What a rendered artifact left behind.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,24 +51,18 @@ pub struct Roots<'a> {
 }
 
 /// Indexes items by type then id.
-pub fn index_items(items: &IndexMap<String, Value>) -> Value {
-    Value::Object(
-        items
-            .iter()
-            .map(|(item_type, list)| {
-                let by_id: Map<String, Value> = list
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| {
-                        let id = item.get("id")?.as_str()?;
-                        Some((id.to_owned(), item.clone()))
-                    })
-                    .collect();
-                (item_type.clone(), Value::Object(by_id))
-            })
-            .collect(),
-    )
+pub fn index_items(items: Option<&Value>) -> Result<Value> {
+    let mut indexed = Map::new();
+    for (item_type, list) in jsv::entries(items)? {
+        let mut by_id = Map::new();
+        for item in jsv::elements(Some(&list), "r")? {
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                by_id.insert(id.to_owned(), item.clone());
+            }
+        }
+        indexed.insert(item_type, Value::Object(by_id));
+    }
+    Ok(Value::Object(indexed))
 }
 
 /// Makes `path` absolute against `base` and folds `.` and `..` by text.

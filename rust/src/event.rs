@@ -2,11 +2,12 @@
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::error::Result;
 use crate::json::canonical;
-use crate::shapes;
+use crate::jsv;
 
 /// `prevHash` of the first event of a run.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -56,8 +57,8 @@ pub struct Event {
     pub kind: String,
     /// Kind-specific payload.
     pub payload: Value,
-    /// Hash of the previous event.
-    pub prev_hash: String,
+    /// Hash of the previous event: whatever its `hash` field held.
+    pub prev_hash: Value,
     /// Hash of this event.
     pub hash: String,
 }
@@ -70,7 +71,7 @@ impl Event {
         actor: Actor,
         kind: &str,
         payload: Value,
-        prev_hash: String,
+        prev_hash: Value,
     ) -> Self {
         let mut event = Self {
             extra: serde_json::Map::new(),
@@ -90,23 +91,14 @@ impl Event {
     /// are kept but not covered, as in the TypeScript runner.
     #[implements("FR-013-AC-1", "FR-013-AC-4")]
     pub fn expected_hash(&self) -> String {
-        let mut actor = json!({ "kind": self.actor.kind, "id": self.actor.id });
-        if let Some(token) = &self.actor.ack_token {
-            actor["ackToken"] = Value::from(token.as_str());
-        }
-        for (key, value) in &self.actor.extra {
-            actor[key.as_str()] = value.clone();
-        }
-        let content = json!({
-            "id": self.id,
-            "ts": self.ts,
-            "actor": actor,
-            "kind": self.kind,
-            "payload": self.payload,
-            "prevHash": self.prev_hash,
-        });
-        sha256_hex(canonical(&content).as_bytes())
+        expected_hash(&serde_json::to_value(self).unwrap_or_default())
     }
+}
+
+fn expected_hash(event: &Value) -> String {
+    let fields = ["id", "ts", "actor", "kind", "payload", "prevHash"];
+    let content = jsv::object(&fields.map(|field| (field, event.get(field))));
+    sha256_hex(canonical(&content).as_bytes())
 }
 
 /// Lower-case hexadecimal SHA-256.
@@ -129,38 +121,39 @@ pub struct ChainVerification {
     /// What that event should carry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_hash: Option<String>,
-    /// What it carries.
+    /// What it carries, when it carries anything.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub actual_hash: Option<String>,
+    pub actual_hash: Option<Value>,
 }
 
 /// Checks every link and hash of a log.
 #[implements("FR-013-AC-2", "FR-013-AC-3")]
-pub fn verify_chain(events: &[Event]) -> ChainVerification {
+pub fn verify_chain(events: &[Value]) -> Result<ChainVerification> {
     let mut prev = GENESIS_HASH.to_owned();
     for (index, event) in events.iter().enumerate() {
-        let broken = if event.prev_hash != prev {
-            // An array carries no hashes to report.
-            let carried = (!shapes::is_array(&event.extra)).then(|| event.prev_hash.clone());
-            Some((prev.clone(), carried))
+        let carried = jsv::read(Some(event), "prevHash")?;
+        let carried = carried.as_deref();
+        let broken = if carried.and_then(Value::as_str) != Some(&prev) {
+            Some((prev.clone(), carried.cloned()))
         } else {
-            let expected = event.expected_hash();
-            (event.hash != expected).then(|| (expected, Some(event.hash.clone())))
+            let expected = expected_hash(event);
+            let hash = event.get("hash");
+            (hash.and_then(Value::as_str) != Some(&expected)).then(|| (expected, hash.cloned()))
         };
         if let Some((expected, actual)) = broken {
-            return ChainVerification {
+            return Ok(ChainVerification {
                 ok: false,
                 first_break_index: Some(index),
                 expected_hash: Some(expected),
                 actual_hash: actual,
-            };
+            });
         }
-        prev.clone_from(&event.hash);
+        prev = jsv::string(event.get("hash"));
     }
-    ChainVerification {
+    Ok(ChainVerification {
         ok: true,
         first_break_index: None,
         expected_hash: None,
         actual_hash: None,
-    }
+    })
 }

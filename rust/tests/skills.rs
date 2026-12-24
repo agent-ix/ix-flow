@@ -250,6 +250,22 @@ fn a_template_renders_on_phase_entry_and_is_not_rewritten() {
     assert_eq!(project.read("out/r.md"), "edited");
 }
 
+#[trace("FR-023-AC-5", "FR-010-AC-4")]
+#[test]
+fn a_stored_id_that_is_no_file_name_renders_no_artifact() {
+    let project = templated("# ${instance.id}\n");
+    let path = "flows/instances/r.json";
+    let mut run: Value = serde_json::from_str(&project.read(path)).expect("run file");
+    // The target stays inside the project, so only the id check stops it.
+    run["id"] = json!("sub/escaped");
+    let held = run.to_string();
+    project.write(path, &held);
+    let result = project.flow_json(&["advance", "r", "closed"]);
+    assert_eq!(result["error"]["code"], "instance_id_invalid", "{result}");
+    assert!(!project.root().join("out/sub/escaped.md").exists());
+    assert_eq!(project.read(path), held);
+}
+
 #[trace("FR-010-AC-4")]
 #[test]
 fn a_template_cannot_leave_the_project_or_name_unknown_values() {

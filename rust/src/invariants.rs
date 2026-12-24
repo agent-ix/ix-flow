@@ -10,6 +10,7 @@ use crate::definition::{Definition, FollowUpIf, Interview, Question, QuestionTyp
 use crate::envelope::FollowUp;
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::instance::Instance;
+use crate::jsv;
 
 /// Why a condition refused a transition.
 #[derive(Debug, Clone)]
@@ -75,8 +76,6 @@ pub(crate) enum Built {
     Verdict(Verdict),
     /// The named custom invariant decides.
     Delegate(String),
-    /// The condition could not be evaluated.
-    Broken(&'static str),
 }
 
 /// The names of the built-in conditions.
@@ -86,72 +85,72 @@ pub(crate) fn built_in(name: &str) -> Option<&'static str> {
         .find(|known| *known == name)
 }
 
-/// What the built-in conditions read, so a host need not decode more.
+/// What the built-in conditions read: fields of the run as it holds them.
 pub(crate) struct Facts<'a> {
-    pub(crate) links: &'a [Value],
-    pub(crate) open_questions: usize,
+    pub(crate) links: Option<&'a Value>,
+    pub(crate) open_questions: Option<&'a Value>,
     /// The interview `arg` names.
     pub(crate) interview: Option<&'a Interview>,
-    pub(crate) items: &'a IndexMap<String, Value>,
+    pub(crate) items: Option<&'a Value>,
     pub(crate) arg: &'a str,
 }
 
 impl<'a> Facts<'a> {
     pub(crate) fn of(context: &Context<'a>) -> Self {
         Self {
-            links: &context.instance.links,
-            open_questions: context.instance.open_questions.len(),
+            links: context.instance.get("links"),
+            open_questions: context.instance.get("openQuestions"),
             interview: context
                 .definition
                 .interviews
                 .as_ref()
                 .and_then(|all| all.get(context.arg)),
-            items: &context.instance.items,
+            items: context.instance.get("items"),
             arg: context.arg,
         }
     }
 }
 
-/// Runs the built-in condition `name`.
+/// Runs the built-in condition `name`; fails where reading the run throws.
 #[implements("FR-015-AC-1", "FR-015-AC-3")]
-pub(crate) fn run_built_in(name: &str, facts: &Facts<'_>) -> Built {
-    match name {
-        "acyclic" if facts.links.iter().any(Value::is_null) => Built::Broken("a link is null"),
-        "acyclic" => Built::Verdict(acyclic(facts.links)),
-        "no_open_questions" => Built::Verdict(no_open_questions(facts.open_questions)),
-        _ => interview_complete(facts),
-    }
+pub(crate) fn run_built_in(name: &str, facts: &Facts<'_>) -> Result<Built> {
+    Ok(match name {
+        "acyclic" => Built::Verdict(acyclic(&jsv::elements(facts.links, "e.links")?)),
+        "no_open_questions" => Built::Verdict(no_open_questions(facts.open_questions)?),
+        _ => interview_complete(facts)?,
+    })
 }
 
 #[implements("FR-007-AC-2", "FR-015-AC-4")]
-fn interview_complete(facts: &Facts<'_>) -> Built {
+fn interview_complete(facts: &Facts<'_>) -> Result<Built> {
     let arg = facts.arg;
+    let refused = |code: &str, details: Value| Built::Verdict(Err(Failure::new(code, details)));
     if arg.is_empty() {
-        return Built::Verdict(Err(Failure::new(
+        return Ok(refused(
             "invariant_interview_unknown",
             json!({ "reason": "argument required: interview.complete:<interviewId>" }),
-        )));
+        ));
     }
     let Some(interview) = facts.interview else {
-        return Built::Verdict(Err(Failure::new(
+        return Ok(refused(
             "invariant_interview_unknown",
             json!({ "interviewId": arg }),
-        )));
+        ));
     };
-    let Some(answers) = answers_of(facts.items, &interview.item_type, arg) else {
-        return Built::Verdict(Err(Failure::new(
+    let Some(answers) = answers_of(facts.items, &interview.item_type, arg, "a")? else {
+        return Ok(refused(
             "invariant_interview_no_answers",
             json!({ "interviewId": arg, "itemType": interview.item_type }),
-        )));
+        ));
     };
     if let Some(custom) = interview
         .completeness_rule
         .strip_prefix("custom_invariant:")
     {
-        return Built::Delegate(custom.to_owned());
+        return Ok(Built::Delegate(custom.to_owned()));
     }
-    Built::Verdict(
-        completeness(interview, &answers).map_err(|(missing, observed, required)| {
+    Ok(Built::Verdict(completeness(interview, &answers).map_err(
+        |(missing, observed, required)| {
             Failure::new(
                 "invariant_interview_incomplete",
                 json!({
@@ -162,18 +161,20 @@ fn interview_complete(facts: &Facts<'_>) -> Built {
                     "required": required,
                 }),
             )
-        }),
-    )
+        },
+    )))
 }
 
-fn no_open_questions(count: usize) -> Verdict {
-    match count {
-        0 => Ok(()),
-        count => Err(Failure::new(
-            "open_questions_remain",
-            json!({ "count": count }),
-        )),
+/// `openQuestions.length === 0`.
+fn no_open_questions(open: Option<&Value>) -> Result<Verdict> {
+    let count = jsv::read(open, "length")?;
+    if count.as_deref().and_then(Value::as_f64) == Some(0.0) {
+        return Ok(Ok(()));
     }
+    Ok(Err(Failure::new(
+        "open_questions_remain",
+        jsv::object(&[("count", count.as_deref())]),
+    )))
 }
 
 /// Iterative depth-first search, so a long chain of links cannot overflow.
@@ -223,21 +224,30 @@ fn acyclic(links: &[Value]) -> Verdict {
     Ok(())
 }
 
+/// The answers `t.items[itemType] ?? []` holds for an interview; `callee` is
+/// how the released code names that list.
 fn answers_of(
-    items: &IndexMap<String, Value>,
+    items: Option<&Value>,
     item_type: &str,
     interview_id: &str,
-) -> Option<Map<String, Value>> {
-    let item = items
-        .get(item_type)?
-        .as_array()?
+    callee: &str,
+) -> Result<Option<Map<String, Value>>> {
+    let list = jsv::member(items, item_type)?;
+    let list = list.as_deref().filter(|list| !list.is_null());
+    let list = match list {
+        None => Vec::new(),
+        some => jsv::elements(some, callee)?,
+    };
+    let item = list
         .iter()
-        .find(|item| item.get("interviewId").and_then(Value::as_str) == Some(interview_id))?;
-    let mut answers = item.as_object()?.clone();
-    for key in ["id", "interviewId", "answeredAt"] {
-        answers.shift_remove(key);
-    }
-    Some(answers)
+        .find(|item| item.get("interviewId").and_then(Value::as_str) == Some(interview_id));
+    Ok(item.and_then(Value::as_object).map(|item| {
+        let mut answers = item.clone();
+        for key in ["id", "interviewId", "answeredAt"] {
+            answers.shift_remove(key);
+        }
+        answers
+    }))
 }
 
 fn whole(value: &Value) -> bool {
@@ -380,16 +390,17 @@ pub fn validate_answers(interview: &Interview, answers: &Map<String, Value>) -> 
 /// Follow-up questions for interviews that gate a transition out of the
 /// run's phase.
 #[implements("FR-007-AC-5")]
-pub fn follow_ups(definition: &Definition, instance: &Instance) -> Vec<FollowUp> {
+pub fn follow_ups(definition: &Definition, instance: &Instance) -> Result<Vec<FollowUp>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let Some(interviews) = &definition.interviews else {
-        return out;
+        return Ok(out);
     };
+    let phase = instance.get("phase").and_then(Value::as_str);
     let references = definition
         .transitions
         .iter()
-        .filter(|t| t.from == instance.phase)
+        .filter(|t| Some(t.from.as_str()) == phase)
         .flat_map(|t| &t.invariants);
     for reference in references {
         let Some(id) = reference.strip_prefix("interview.complete:") else {
@@ -401,7 +412,8 @@ pub fn follow_ups(definition: &Definition, instance: &Instance) -> Vec<FollowUp>
         let Some(interview) = interviews.get(id) else {
             continue;
         };
-        let Some(answers) = answers_of(&instance.items, &interview.item_type, id) else {
+        let items = instance.get("items");
+        let Some(answers) = answers_of(items, &interview.item_type, id, "c")? else {
             continue;
         };
         for question in &interview.questions {
@@ -418,5 +430,5 @@ pub fn follow_ups(definition: &Definition, instance: &Instance) -> Vec<FollowUp>
             }
         }
     }
-    out
+    Ok(out)
 }
