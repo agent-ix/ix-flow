@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::error::{CoreError, ErrorCode, Result};
 use crate::event::Event;
-use crate::instance::Instance;
+use crate::instance::{Instance, Summary};
 use crate::json;
 
 /// The local run store.
@@ -69,9 +69,23 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))
+        let instance: Instance = serde_json::from_str(&text)
+            .map_err(|e| e.to_string())
+            .and_then(json::typed)
+            .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
+        // A write goes to the stored id, so it must name the file it came from.
+        if instance.id != id {
+            return Err(CoreError::new(
+                ErrorCode::InstanceIdInvalid,
+                format!(
+                    "Run file {} holds the id '{}'.",
+                    path.display(),
+                    instance.id
+                ),
+                json!({ "id": id, "storedId": instance.id }),
+            ));
+        }
+        Ok(Some(instance))
     }
 
     /// Reads a run.
@@ -122,6 +136,19 @@ impl Store {
         self.write_index()
     }
 
+    /// The entries of the current index; those that do not read are dropped.
+    fn listed(&self) -> Vec<Summary> {
+        let text = fs::read_to_string(self.root.join("index.json")).unwrap_or_default();
+        let index: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        index["instances"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| json::typed(entry.clone()).ok())
+            .collect()
+    }
+
+    #[implements("FR-012-AC-1")]
     fn write_index(&self) -> Result<()> {
         let dir = self.root.join("instances");
         let entries = match fs::read_dir(&dir) {
@@ -129,6 +156,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(io_error(&dir, &e)),
         };
+        let listed = self.listed();
         let mut summaries = Vec::new();
         for entry in entries {
             let name = entry.map_err(|e| io_error(&dir, &e))?.file_name();
@@ -136,9 +164,11 @@ impl Store {
                 continue;
             };
             // The index is derived: one unreadable run must not fail the
-            // write that already happened.
-            if let Ok(Some(instance)) = self.maybe_get(id) {
-                summaries.push(instance.summary());
+            // write that already happened. It keeps the entry it had.
+            match self.maybe_get(id) {
+                Ok(Some(instance)) => summaries.push(instance.summary()),
+                Ok(None) => {}
+                Err(_) => summaries.extend(listed.iter().find(|s| s.id == id).cloned()),
             }
         }
         summaries.sort_by(|a, b| a.id.cmp(&b.id));

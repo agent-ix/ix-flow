@@ -896,7 +896,7 @@ impl Runner {
         let mut prior: IndexMap<String, ArtifactRecord> = advanced
             .artifacts
             .iter()
-            .filter_map(|v| serde_json::from_value::<ArtifactRecord>(v.clone()).ok())
+            .filter_map(|v| json::typed::<ArtifactRecord>(v.clone()).ok())
             .map(|r| (r.template_id.clone(), r))
             .collect();
         let roots = Roots {

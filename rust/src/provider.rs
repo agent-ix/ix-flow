@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::error::{CoreError, ErrorCode, Result};
@@ -19,7 +19,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
 /// The `metadata.ix-flow-invariant-provider` declaration.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Declaration {
     command: String,
@@ -29,14 +29,14 @@ pub struct Declaration {
     invariants: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderResult {
     protocol: String,
     outcomes: Vec<Outcome>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase", deny_unknown_fields)]
 enum Outcome {
     Passed {
@@ -81,7 +81,7 @@ pub fn read_declaration(
             json!({ "path": skill_md.to_string_lossy(), "declaration": declaration }),
         )
     };
-    let declaration = Declaration::deserialize(raw)
+    let declaration = json::typed::<Declaration>(raw.clone())
         .ok()
         .filter(|d| {
             !d.command.is_empty()
@@ -235,7 +235,7 @@ impl Provider {
             }
         }
         let invalid = "External invariant provider returned an invalid result document.";
-        let result = ProviderResult::deserialize(&raw).map_err(|_| malformed(invalid))?;
+        let result: ProviderResult = json::typed(raw).map_err(|_| malformed(invalid))?;
         let empty = |o: &Outcome| match o {
             Outcome::Passed { invariant } => invariant.is_empty(),
             Outcome::Failed {

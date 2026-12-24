@@ -5,12 +5,12 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ix_trace_rs::implements;
-use serde_json::{json, Map, Number, Value};
+use serde_json::{json, Value};
 
 use crate::definition::{parse_definition, Pinned};
 use crate::error::{CoreError, ErrorCode, Result};
-use crate::json::{self, MAX_DEPTH};
 use crate::provider::{read_declaration, Provider};
+use crate::yaml;
 
 /// A loaded workflow.
 #[derive(Debug, Clone)]
@@ -27,61 +27,6 @@ fn path_error(code: ErrorCode, message: impl Into<String>, path: &Path) -> CoreE
 
 fn format_error(message: impl Into<String>, path: &Path) -> CoreError {
     path_error(ErrorCode::SkillFormatInvalid, message, path)
-}
-
-/// Converts YAML to the JSON the TypeScript runner would have hashed.
-fn to_json(value: serde_yaml_ng::Value, depth: usize) -> std::result::Result<Value, String> {
-    use serde_yaml_ng::Value as Yaml;
-    if depth > MAX_DEPTH {
-        return Err("nested too deeply".to_owned());
-    }
-    Ok(match value {
-        Yaml::Null => Value::Null,
-        Yaml::Bool(b) => Value::Bool(b),
-        Yaml::String(s) => Value::String(s),
-        Yaml::Number(n) => {
-            let number = if let Some(i) = n.as_i64() {
-                Some(Number::from(i))
-            } else if let Some(u) = n.as_u64() {
-                Some(Number::from(u))
-            } else {
-                n.as_f64().and_then(Number::from_f64)
-            };
-            Value::Number(number.ok_or("number is not finite")?)
-        }
-        Yaml::Sequence(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| to_json(item, depth + 1))
-                .collect::<std::result::Result<_, _>>()?,
-        ),
-        Yaml::Mapping(mapping) => {
-            let mut map = Map::new();
-            for (key, item) in mapping {
-                let key = match to_json(key, depth + 1)? {
-                    Value::String(s) => s,
-                    Value::Number(n) => json::number(&n),
-                    other @ (Value::Null | Value::Bool(_)) => json::compact(&other),
-                    Value::Array(_) | Value::Object(_) => {
-                        return Err("mapping keys must be scalars".to_owned())
-                    }
-                };
-                if key == "__proto__" {
-                    return Err("the key '__proto__' is not allowed".to_owned());
-                }
-                if map.insert(key, to_json(item, depth + 1)?).is_some() {
-                    return Err("duplicate mapping key".to_owned());
-                }
-            }
-            Value::Object(map)
-        }
-        Yaml::Tagged(_) => return Err("YAML tags are not supported".to_owned()),
-    })
-}
-
-fn yaml(text: &str) -> std::result::Result<Value, String> {
-    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
-    to_json(parsed, 0)
 }
 
 /// The text between a first line `---` and the next line `---`.
@@ -232,7 +177,7 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
     })?;
     let frontmatter = match frontmatter_text(&document) {
         None => Value::Null,
-        Some(text) => yaml(text).map_err(|e| {
+        Some(text) => yaml::parse(text).map_err(|e| {
             format_error(
                 format!(
                     "SKILL.md frontmatter is not valid YAML at {}: {e}",
@@ -310,7 +255,7 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
             )
         };
         let text = fs::read_to_string(&real).map_err(|e| parse_error(e.to_string()))?;
-        let pinned = yaml(&text).map_err(parse_error).and_then(|raw| {
+        let pinned = yaml::parse(&text).map_err(parse_error).and_then(|raw| {
             parse_definition(raw).map_err(|e| {
                 path_error(
                     ErrorCode::DefinitionSchemaInvalid,

@@ -8,7 +8,8 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use ix_trace_rs::implements;
-use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::Serialize;
 use serde_json::{Map, Number, Value};
 
 /// Deepest nesting accepted from a caller or a definition. Stored runs wrap
@@ -17,6 +18,32 @@ pub const MAX_DEPTH: usize = 64;
 
 /// Largest magnitude a JSON number keeps exactly in the TypeScript runner.
 const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+
+/// Reads a stored or received document into `T`, refusing an array or object
+/// that stands where `T` writes something else. Derived deserializers alone
+/// read a positional array as a struct.
+#[implements("FR-014-AC-4", "FR-022-AC-6")]
+pub(crate) fn typed<T: DeserializeOwned + Serialize>(value: Value) -> Result<T, String> {
+    let parsed = T::deserialize(&value).map_err(|e| e.to_string())?;
+    let written = serde_json::to_value(&parsed).map_err(|e| e.to_string())?;
+    same_shape(&value, &written)?;
+    Ok(parsed)
+}
+
+fn same_shape(read: &Value, written: &Value) -> Result<(), String> {
+    match (read, written) {
+        (Value::Object(read), Value::Object(written)) => written
+            .iter()
+            .filter_map(|(key, value)| read.get(key).map(|r| (r, value)))
+            .try_for_each(|(r, w)| same_shape(r, w)),
+        (Value::Array(read), Value::Array(written)) if read.len() == written.len() => read
+            .iter()
+            .zip(written)
+            .try_for_each(|(r, w)| same_shape(r, w)),
+        _ if std::mem::discriminant(read) == std::mem::discriminant(written) => Ok(()),
+        _ => Err("expected a different kind of JSON value".to_owned()),
+    }
+}
 
 /// Compact text with object keys in insertion order.
 pub fn compact(value: &Value) -> String {

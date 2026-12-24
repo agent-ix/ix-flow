@@ -344,9 +344,27 @@ fn malformed_command_lines_change_nothing() {
     }
 }
 
-#[trace("FR-002-AC-1", "FR-002-AC-4")]
+#[trace("FR-002-AC-1")]
 #[test]
-fn version_help_and_default_state_directory() {
+fn with_no_override_state_lives_under_the_home_directory() {
+    let (project, home) = (Project::new(), Project::new());
+    project.skill(GATED);
+    let args = ["run", "--path", "skill", "--id", "d"];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = ix_flow::cli::run(
+        args.iter().map(std::ffi::OsString::from).collect(),
+        project.root(),
+        Some(home.root()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(home.root().join(".ix/flows/instances/d.json").exists());
+}
+
+#[trace("FR-002-AC-4")]
+#[test]
+fn version_help_and_config_root() {
     let project = Project::new();
     for args in [&["--version"][..], &["version"], &["-v"]] {
         assert_eq!(cli(&project.root(), args).out, "0.3.5\n");

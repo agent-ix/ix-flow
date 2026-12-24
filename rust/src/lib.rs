@@ -16,3 +16,4 @@ pub mod runner;
 pub mod skill;
 pub mod store;
 pub mod template;
+mod yaml;

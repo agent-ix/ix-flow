@@ -8,7 +8,13 @@ package until that comparison passes.
 cargo test --manifest-path rust/Cargo.toml
 ```
 
-The provider tests run the Node fixture `tests/fixtures/external-invariant-provider.mjs`.
+The provider tests run Node fixtures under `tests/fixtures/` and
+`rust/tests/fixtures/`. One ignored test has the TypeScript runner read and
+advance a run the native runner wrote:
+
+```bash
+IX_FLOW_TS=/path/to/ix-flow cargo test --manifest-path rust/Cargo.toml -- --include-ignored
+```
 
 ## Commands
 
@@ -105,15 +111,42 @@ Input the frozen source accepted by accident and the native runner refuses:
 - invariant names that only match an object prototype member, such as
   `constructor`;
 - `custom_invariant:interview.complete` (unbounded recursion);
-- a definition integer outside 64 bits (`definition_yaml_parse_failed`);
+- in `SKILL.md` and `def.yaml`: YAML tags other than `!!str`, `!!seq` and
+  `!!map`, two keys that spell the same JavaScript key, `.inf`, `.nan`, or a
+  document that expands past 100000 values;
+- an array where a definition, provider declaration, provider result or run
+  file needs an object;
+- a run file whose stored `id` is not its file name (`instance_id_invalid`);
+  the old runner wrote the change into the run the `id` named;
 - artifact targets or sources that leave their root through a symlink, and
   templates that are not UTF-8.
+
+Not replaced:
+
+- The JavaScript exports `.` and `./host` of the npm package, including
+  `WorkflowCommandRunner`, host seeding of system-owned items and plugin
+  registration. A JavaScript host still needs the TypeScript package, and a
+  command-line comparison does not cover these exports.
+
+Runs the native runner cannot read:
+
+- The TypeScript runner stores a lone UTF-16 surrogate (`\ud800`) and nesting
+  of any depth in item values. The native runner fails every command on such a
+  run with `workflow_command_failed`, naming the file. The file is not changed
+  and keeps its `index.json` entry. A comparison has to read each existing run
+  with both runners to find them.
+
+Using both runners on one state directory:
+
+- Only native writers take the lock. Writes that overlap between a native and a
+  TypeScript writer, or between two TypeScript writers, can be lost although
+  both report success.
 
 Other differences:
 
 - No update offer at start-up.
 - `index.json` is ordered by byte order of the id, not by locale collation, and
-  an unreadable run file is left out instead of failing the command.
+  an unreadable run file does not fail the command.
 - A run file with fields outside the schema is refused.
 - `resume` prints its guidance only when the status was read.
 - Message text that came from the YAML, schema, JSON or operating system

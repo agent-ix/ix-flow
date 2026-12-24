@@ -5,9 +5,10 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{cli, copy_tree, repo};
+use common::{cli, copy_tree, repo, Project};
 use ix_flow::instance::Instance;
 use ix_trace_rs::trace;
+use serde_json::{json, Value};
 
 fn fixtures() -> PathBuf {
     repo().join("rust/tests/fixtures/ts-0.3.5")
@@ -67,10 +68,176 @@ fn a_typescript_run_is_continued() {
     assert_eq!(flow(&["verify", "ts-run"]).json()["data"]["ok"], true);
 }
 
-#[trace("FR-023-AC-1")]
 #[test]
 fn the_crate_and_package_versions_agree() {
     let package = fs::read_to_string(repo().join("package.json")).expect("package.json");
     let package: serde_json::Value = serde_json::from_str(&package).expect("JSON");
     assert_eq!(package["version"], ix_flow::runner::VERSION);
+}
+
+/// A writable copy of one recording, and a command line rooted at it.
+fn copy_of(name: &str) -> Project {
+    let project = Project::new();
+    copy_tree(&fixtures().join(name), &project.root());
+    project
+}
+
+fn flow(project: &Project, args: &[&str]) -> Value {
+    let mut all = args.to_vec();
+    all.extend(["--state-dir", "state", "--json"]);
+    cli(&project.root(), &all).json()
+}
+
+fn stored(project: &Project, id: &str) -> Value {
+    serde_json::from_str(&project.read(&format!("state/instances/{id}.json"))).expect("run file")
+}
+
+#[trace("FR-023-AC-1")]
+#[test]
+fn yaml_scalars_load_as_typescript_loads_them() {
+    let project = copy_of("scalars");
+    let recorded = stored(&project, "ts-scalars");
+    let created = flow(&project, &["run", "--path", "skill", "--id", "n"]);
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(stored(&project, "n")["defHash"], recorded["defHash"]);
+    assert_eq!(flow(&project, &["recipe", "n", "seed"])["ok"], true);
+    assert_eq!(stored(&project, "n")["items"], recorded["items"]);
+    let advanced = flow(&project, &["advance", "ts-scalars", "closed"]);
+    assert_eq!(advanced["ok"], true, "{advanced}");
+}
+
+#[trace("FR-012-AC-1")]
+#[test]
+fn a_run_that_cannot_be_read_stays_listed() {
+    let project = copy_of("unreadable");
+    project.write(
+        "skill/SKILL.md",
+        "---\nmetadata:\n  ix-flow-workflows: ./workflows\n---\n",
+    );
+    project.write(
+        "skill/workflows/w/def.yaml",
+        "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n",
+    );
+    for id in ["deep", "surrogate"] {
+        let path = format!("state/instances/{id}.json");
+        let before = project.read(&path);
+        let status = flow(&project, &["status", id]);
+        assert_eq!(status["error"]["code"], "workflow_command_failed", "{id}");
+        assert_eq!(project.read(&path), before, "{id}");
+    }
+    let created = flow(&project, &["run", "--path", "skill", "--id", "new"]);
+    assert_eq!(created["ok"], true, "{created}");
+    let index: Value = serde_json::from_str(&project.read("state/index.json")).expect("index");
+    let listed: Vec<&str> = index["instances"]
+        .as_array()
+        .expect("instances")
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect();
+    assert_eq!(listed, ["deep", "new", "surrogate"]);
+}
+
+#[trace("FR-012-AC-1", "FR-023-AC-5")]
+#[test]
+fn a_run_file_holding_another_id_is_refused() {
+    let project = copy_of("");
+    let victim = project.read("state/instances/ts-run.json");
+    project.write("state/instances/other.json", &victim);
+    for args in [
+        &["status", "other"][..],
+        &["link-items", "other", "--link", r#"{"from":"a","to":"b"}"#],
+    ] {
+        let result = flow(&project, args);
+        assert_eq!(result["error"]["code"], "instance_id_invalid", "{result}");
+    }
+    assert_eq!(project.read("state/instances/ts-run.json"), victim);
+    assert_eq!(project.read("state/instances/other.json"), victim);
+}
+
+#[trace("FR-012-AC-1")]
+#[test]
+fn a_positional_array_is_not_a_run_file() {
+    let project = copy_of("");
+    let run = stored(&project, "ts-run");
+    let fields = [
+        "id",
+        "defName",
+        "defVersion",
+        "defHash",
+        "writerVersion",
+        "name",
+        "targets",
+        "phase",
+        "gateConfig",
+        "openGates",
+        "satisfiedGates",
+        "items",
+        "links",
+        "artifacts",
+        "openQuestions",
+        "events",
+        "stateVersion",
+        "skillPath",
+    ];
+    let whole = Value::Array(fields.iter().map(|field| run[*field].clone()).collect());
+    let mut nested = run.clone();
+    nested["skillPath"] = json!(["skill", "/nonexistent/skill"]);
+    for document in [whole, nested] {
+        let text = document.to_string();
+        project.write("state/instances/ts-run.json", &text);
+        let result = flow(&project, &["status", "ts-run"]);
+        assert_eq!(result["error"]["code"], "workflow_command_failed");
+        assert_eq!(project.read("state/instances/ts-run.json"), text);
+    }
+}
+
+#[trace("FR-013-AC-2", "FR-013-AC-3")]
+#[test]
+fn a_tampered_log_reports_where_it_breaks() {
+    for (index, field, value) in [
+        (0, "payload", json!({ "altered": true })),
+        (1, "prevHash", json!("0".repeat(64))),
+    ] {
+        let project = copy_of("");
+        let mut run = stored(&project, "ts-run");
+        run["events"][index][field] = value;
+        project.write("state/instances/ts-run.json", &run.to_string());
+        let verified = flow(&project, &["verify", "ts-run"]);
+        assert_eq!(verified["data"]["ok"], false, "{field}: {verified}");
+        assert_eq!(verified["data"]["firstBreakIndex"], index, "{field}");
+        let human = cli(
+            &project.root(),
+            &["verify", "ts-run", "--state-dir", "state"],
+        );
+        let line = format!("chain: BROKEN at event {index}");
+        assert!(human.out.contains(&line), "{}", human.out);
+    }
+}
+
+/// Needs the TypeScript runner: set `IX_FLOW_TS` to its `ix-flow` launcher.
+#[trace("FR-012-AC-1", "FR-013-AC-2")]
+#[test]
+#[ignore = "needs the TypeScript runner named by IX_FLOW_TS"]
+fn typescript_reads_what_the_native_runner_writes() {
+    let runner = std::env::var_os("IX_FLOW_TS").expect("IX_FLOW_TS");
+    let project = copy_of("scalars");
+    assert_eq!(
+        flow(&project, &["run", "--path", "skill", "--id", "n"])["ok"],
+        true
+    );
+    assert_eq!(flow(&project, &["recipe", "n", "seed"])["ok"], true);
+    let typescript = |args: &[&str]| {
+        let output = std::process::Command::new(&runner)
+            .args(args)
+            .args(["--state-dir", "state", "--json"])
+            .current_dir(project.root())
+            .output()
+            .expect("the TypeScript runner starts");
+        serde_json::from_slice::<Value>(&output.stdout).expect("one envelope")
+    };
+    assert_eq!(typescript(&["status", "n"])["ok"], true);
+    assert_eq!(typescript(&["verify", "n"])["data"]["ok"], true);
+    let advanced = typescript(&["advance", "n", "closed"]);
+    assert_eq!(advanced["current_phase"], "closed", "{advanced}");
+    assert_eq!(flow(&project, &["verify", "n"])["data"]["ok"], true);
 }

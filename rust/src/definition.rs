@@ -372,7 +372,7 @@ pub struct Pinned {
 /// Validates a definition and pins its content hash.
 #[implements("FR-014-AC-1", "FR-014-AC-4")]
 pub fn parse_definition(value: Value) -> Result<Pinned, String> {
-    let def: Definition = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let def: Definition = json::typed(value)?;
     validate(&def)?;
     let hashable = serde_json::to_value(&def).map_err(|e| e.to_string())?;
     let content_hash = sha256_hex(json::canonical(&hashable).as_bytes());

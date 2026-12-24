@@ -1,0 +1,21 @@
+name: w
+version: "1"
+initialPhase: open
+phases: [{ name: open }, { name: closed, terminal: true }]
+transitions: [{ from: open, to: closed }]
+itemSchemas:
+  note:
+    decimal: [010, -012, +012, 00, 09, 1000000000000000000000, -.5e2, 1E3, .5, 5.]
+    radix: [0x1F, 0o17]
+    words: [0b11, -0x1F, +0x1F, 0X1F, 1_000, 1:30, yes, on, tRue, +.NaN, 2001-01-01]
+    quoted: ['010', "007", !!str 007]
+    logic: [true, TRUE, False, null, ~, Null]
+    ~: null-key
+    true: bool-key
+    010: number-key
+    "<<": &shared { code: 007 }
+    again: *shared
+    block: |
+      007
+recipes:
+  seed: { steps: [{ command: add-item, type: note, item: { id: n, code: 007 } }] }
