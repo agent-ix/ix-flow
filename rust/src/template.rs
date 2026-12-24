@@ -51,13 +51,15 @@ pub struct Roots<'a> {
 }
 
 /// Indexes items by type then id.
-pub fn index_items(items: &IndexMap<String, Vec<Value>>) -> Value {
+pub fn index_items(items: &IndexMap<String, Value>) -> Value {
     Value::Object(
         items
             .iter()
             .map(|(item_type, list)| {
                 let by_id: Map<String, Value> = list
-                    .iter()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
                     .filter_map(|item| {
                         let id = item.get("id")?.as_str()?;
                         Some((id.to_owned(), item.clone()))

@@ -4,7 +4,6 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::definition::GateMode;
 use crate::event::Event;
 
 /// Something a run is about.
@@ -106,7 +105,7 @@ pub struct Instance {
     /// Current phase.
     pub phase: String,
     /// Gate mode per transition key.
-    pub gate_config: IndexMap<String, GateMode>,
+    pub gate_config: IndexMap<String, Value>,
     /// Gates waiting for approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_gates: Option<Vec<Gate>>,
@@ -114,7 +113,7 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub satisfied_gates: Option<Vec<GateAck>>,
     /// Items by type.
-    pub items: IndexMap<String, Vec<Value>>,
+    pub items: IndexMap<String, Value>,
     /// Links between items.
     pub links: Vec<Value>,
     /// Rendered artifact records.

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::json::canonical;
+use crate::shapes;
 
 /// `prevHash` of the first event of a run.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -139,17 +140,19 @@ pub fn verify_chain(events: &[Event]) -> ChainVerification {
     let mut prev = GENESIS_HASH.to_owned();
     for (index, event) in events.iter().enumerate() {
         let broken = if event.prev_hash != prev {
-            Some((prev.clone(), event.prev_hash.clone()))
+            // An array carries no hashes to report.
+            let carried = (!shapes::is_array(&event.extra)).then(|| event.prev_hash.clone());
+            Some((prev.clone(), carried))
         } else {
             let expected = event.expected_hash();
-            (event.hash != expected).then(|| (expected, event.hash.clone()))
+            (event.hash != expected).then(|| (expected, Some(event.hash.clone())))
         };
         if let Some((expected, actual)) = broken {
             return ChainVerification {
                 ok: false,
                 first_break_index: Some(index),
                 expected_hash: Some(expected),
-                actual_hash: Some(actual),
+                actual_hash: actual,
             };
         }
         prev.clone_from(&event.hash);

@@ -92,7 +92,7 @@ pub(crate) struct Facts<'a> {
     pub(crate) open_questions: usize,
     /// The interview `arg` names.
     pub(crate) interview: Option<&'a Interview>,
-    pub(crate) items: &'a IndexMap<String, Vec<Value>>,
+    pub(crate) items: &'a IndexMap<String, Value>,
     pub(crate) arg: &'a str,
 }
 
@@ -224,12 +224,13 @@ fn acyclic(links: &[Value]) -> Verdict {
 }
 
 fn answers_of(
-    items: &IndexMap<String, Vec<Value>>,
+    items: &IndexMap<String, Value>,
     item_type: &str,
     interview_id: &str,
 ) -> Option<Map<String, Value>> {
     let item = items
         .get(item_type)?
+        .as_array()?
         .iter()
         .find(|item| item.get("interviewId").and_then(Value::as_str) == Some(interview_id))?;
     let mut answers = item.as_object()?.clone();

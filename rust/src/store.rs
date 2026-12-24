@@ -13,6 +13,7 @@ use crate::event::Event;
 use crate::instance::{Instance, Summary};
 use crate::js::explain;
 use crate::json;
+use crate::shapes;
 
 /// Where runs live: the local files, or a host's own store.
 pub trait Runs {
@@ -129,25 +130,14 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        let parsed = json::parse_stored(&text).map_err(|e| {
+        let mut parsed = json::parse_stored(&text).map_err(|e| {
             CoreError::command_failed(
                 explain("json", &text).unwrap_or_else(|| format!("{}: {e}", path.display())),
             )
         })?;
-        let instance: Instance = json::typed(parsed)
+        let instance: Instance = shapes::read_run(&mut parsed)
+            .and_then(|()| json::typed(parsed))
             .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
-        // A write goes to the stored id, so it must name the file it came from.
-        if instance.id != id {
-            return Err(CoreError::new(
-                ErrorCode::InstanceIdInvalid,
-                format!(
-                    "Run file {} holds the id '{}'.",
-                    path.display(),
-                    instance.id
-                ),
-                json!({ "id": id, "storedId": instance.id }),
-            ));
-        }
         Ok(Some(instance))
     }
 
@@ -169,6 +159,16 @@ impl Store {
         self.maybe_get(&instance.id)?;
         let _lock = self.lock()?;
         if let Some(existing) = self.maybe_get(&instance.id)? {
+            if shapes::is_array(&existing.extra) {
+                return Err(CoreError::new(
+                    ErrorCode::StateVersionMismatch,
+                    format!(
+                        "Workflow instance '{}' has version undefined, expected 0.",
+                        instance.id
+                    ),
+                    json!({ "id": instance.id, "expectedVersion": 0 }),
+                ));
+            }
             return Err(conflict(&instance.id, 0, existing.state_version));
         }
         write_json(&self.instance_path(&instance.id), instance)?;
@@ -176,7 +176,9 @@ impl Store {
     }
 
     /// Appends `events` to the stored log and replaces the run's state with
-    /// `next`, if the stored version is still `expected`.
+    /// `next`, if the stored version is still `expected`. The file written is
+    /// the one `id` names, so `id` is checked as a file name here too: it may
+    /// come from inside a run file.
     #[implements("FR-021-AC-1", "FR-021-AC-3", "FR-023-AC-8")]
     pub fn append_and_save(
         &self,
@@ -229,6 +231,8 @@ impl Store {
             // The index is derived: one unreadable run must not fail the
             // write that already happened. It keeps the entry it had.
             match self.maybe_get(id) {
+                // An array holds no summary.
+                Ok(Some(instance)) if shapes::is_array(&instance.extra) => {}
                 Ok(Some(instance)) => summaries.push(instance.summary()),
                 Ok(None) => {}
                 Err(_) => summaries.extend(listed.iter().find(|s| s.id == id).cloned()),

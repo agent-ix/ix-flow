@@ -17,6 +17,7 @@ mod package;
 pub mod provider;
 pub mod runner;
 mod schema;
+mod shapes;
 pub mod skill;
 pub mod store;
 pub mod template;

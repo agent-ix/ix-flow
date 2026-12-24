@@ -262,7 +262,9 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
     if let Some(id) = &completed.instance_id {
         say!(io.out, "run: {id}");
     }
-    say!(io.out, "phase: {}", completed.current_phase);
+    if let Some(phase) = &completed.current_phase {
+        say!(io.out, "phase: {phase}");
+    }
     if deferred {
         for gate in &completed.open_gates {
             say!(io.out, "gate: {} (to {})", gate.token, gate.to);

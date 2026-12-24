@@ -593,9 +593,6 @@ fn key(value: Value, repr: &Repr, seen: &mut HashSet<String>) -> Parsed<String> 
     if !seen.insert(format!("{kind:?}{key}")) {
         return Err("duplicate mapping key".to_owned());
     }
-    if key == "__proto__" {
-        return Err("the key '__proto__' is not allowed".to_owned());
-    }
     Ok(key)
 }
 

@@ -34,7 +34,10 @@ pub(crate) const ESCAPE: char = '\u{10E000}';
 pub(crate) const DATE: &str = "\u{10E001}";
 /// The only key of the object standing for a YAML `!!binary`.
 pub(crate) const BYTES: &str = "\u{10E002}";
-const LAST_RESERVED: char = '\u{10E002}';
+/// The key, among placeholder fields, of the object standing for an array found
+/// where a run file holds an object. It is written back as that array.
+pub(crate) const ARRAY: &str = "\u{10E003}";
+const LAST_RESERVED: char = '\u{10E003}';
 
 fn reserved(c: char) -> bool {
     (FIRST_SENTINEL..=LAST_RESERVED).contains(&c)
@@ -256,6 +259,11 @@ fn array_index(key: &str) -> Option<u32> {
 pub(crate) fn ordered(map: &Map<String, Value>, sort: bool) -> Vec<(&String, &Value)> {
     let mut entries: Vec<_> = map.iter().collect();
     // Stable: non-index keys keep insertion order unless sorting.
+    // The TypeScript runner sorts keys by assigning them to a new object, where
+    // assigning `__proto__` adds no key.
+    if sort {
+        entries.retain(|(key, _)| key.as_str() != "__proto__");
+    }
     entries.sort_by(|(a, _), (b, _)| match (array_index(a), array_index(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
         (Some(_), None) => Ordering::Less,
@@ -302,6 +310,9 @@ fn string(text: &str, out: &mut String) {
 /// `{type, data}` object when written, and its own keys (none, or the byte
 /// indexes) when hashed.
 fn special(map: &Map<String, Value>, sort: bool) -> Option<Value> {
+    if let Some(array) = map.get(ARRAY) {
+        return Some(array.clone());
+    }
     let (key, value) = map.iter().next().filter(|_| map.len() == 1)?;
     match key.as_str() {
         DATE if sort => Some(Value::Object(Map::new())),

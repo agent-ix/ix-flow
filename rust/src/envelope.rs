@@ -89,15 +89,31 @@ pub enum Data {
     Events(Vec<Event>),
     /// A chain check.
     Chain(ChainVerification),
+    /// Nothing: the field asked of the run was not there.
+    Absent,
+}
+
+fn summary_or_empty<S: serde::Serializer>(
+    summary: &Option<Summary>,
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    match summary {
+        Some(summary) => summary.serialize(to),
+        None => to.collect_map(std::iter::empty::<(String, ())>()),
+    }
 }
 
 impl Data {
+    fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+
     /// The run inside, if the payload is one.
     pub fn instance(&self) -> Option<&Instance> {
         match self {
             Self::Instance(instance) => Some(instance),
             Self::Progress(progress) => Some(&progress.instance),
-            Self::Events(_) | Self::Chain(_) => None,
+            Self::Events(_) | Self::Chain(_) | Self::Absent => None,
         }
     }
 }
@@ -115,11 +131,13 @@ pub struct Completed {
     /// Coarse outcome.
     pub state: &'static str,
     /// Payload.
+    #[serde(skip_serializing_if = "Data::is_absent")]
     pub data: Data,
     /// Events this command appended.
     pub events: Vec<Event>,
-    /// Run summary.
-    pub summary: Summary,
+    /// Run summary; empty when the run has no fields to sum up.
+    #[serde(serialize_with = "summary_or_empty")]
+    pub summary: Option<Summary>,
     /// Failure inside a recipe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
@@ -130,14 +148,16 @@ pub struct Completed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interview_followups: Option<Vec<FollowUp>>,
     /// Phase after the command.
-    pub current_phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_phase: Option<String>,
     /// Reserved; always empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transitions_available: Option<Vec<String>>,
     /// Gates waiting for approval.
     pub open_gates: Vec<Gate>,
     /// Concurrency version.
-    pub state_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_version: Option<u64>,
     /// Pinned definition hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub def_hash: Option<String>,

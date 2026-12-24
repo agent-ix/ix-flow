@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use ix_trace_rs::implements;
+use serde::Deserialize as _;
 use serde_json::{json, Map, Value};
 
 use crate::definition::{GateMode, Pinned, RecipeStep, Transition};
@@ -22,8 +23,9 @@ use crate::invariants::{
 };
 use crate::js::{NodeHost, Peer};
 use crate::json;
+use crate::shapes;
 use crate::skill::{load_skill_with, Workflow};
-use crate::store::{Runs, Store};
+use crate::store::{check_id, Runs, Store};
 use crate::template::{self, ArtifactRecord, Roots, Scope};
 
 /// Version of this program.
@@ -170,10 +172,32 @@ fn item_id_required<'a>(id: &str, item_type: &str, item: &'a Value) -> Result<&'
     })
 }
 
+/// The items of one type; none when the run holds no list for it.
+fn items_of<'a>(instance: &'a Instance, item_type: &str) -> &'a [Value] {
+    instance
+        .items
+        .get(item_type)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The list to add an item of one type to.
+fn list_of<'a>(instance: &'a mut Instance, item_type: &str) -> Result<&'a mut Vec<Value>> {
+    shapes::spread(&mut instance.items);
+    instance
+        .items
+        .entry(item_type.to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| CoreError::command_failed(format!("items '{item_type}' is not a list")))
+}
+
 fn last_hash(instance: &Instance) -> String {
     instance
         .events
         .last()
+        // An array has no hash, so the TypeScript runner chains onto the start.
+        .filter(|event| !shapes::is_array(&event.extra))
         .map_or_else(|| GENESIS_HASH.to_owned(), |e| e.hash.clone())
 }
 
@@ -431,7 +455,9 @@ impl Runner {
             let mut next = current.clone();
             let open = next.open_gates.take().unwrap_or_default();
             let (matching, rest): (Vec<Gate>, Vec<Gate>) =
-                open.into_iter().partition(|g| g.token == input.token);
+                // An array has no token to match.
+                open.into_iter()
+                    .partition(|g| !shapes::is_array(&g.extra) && g.token == input.token);
             let Some(gate) = matching.into_iter().next() else {
                 return Err(CoreError::new(
                     ErrorCode::GateTokenInvalid,
@@ -508,7 +534,7 @@ impl Runner {
     pub fn add_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
         let outcome = self.mutate(id, |current| {
             let workflow = self.resolve(current)?;
-            let existing = current.items.get(item_type).map_or(&[][..], Vec::as_slice);
+            let existing = items_of(current, item_type);
             // Only a host seeds these, even while the type is empty.
             if workflow.pinned.def.is_system_owned(item_type) {
                 return Err(system_owned(id, item_type));
@@ -522,10 +548,7 @@ impl Runner {
                 ));
             }
             let mut next = current.clone();
-            next.items
-                .entry(item_type.to_owned())
-                .or_default()
-                .push(item.clone());
+            list_of(&mut next, item_type)?.push(item.clone());
             Ok((
                 next,
                 "item.added",
@@ -555,12 +578,14 @@ impl Runner {
                     details,
                 ));
             }
-            if current.items.get(item_type).is_some_and(|l| !l.is_empty()) {
+            if !items_of(current, item_type).is_empty() {
                 return Err(system_owned(id, item_type));
             }
             let new_id = item_id_required(id, item_type, item)?;
             let mut next = current.clone();
-            next.items.insert(item_type.to_owned(), vec![item.clone()]);
+            shapes::spread(&mut next.items);
+            next.items
+                .insert(item_type.to_owned(), Value::Array(vec![item.clone()]));
             Ok((
                 next,
                 "item.system_seeded",
@@ -583,6 +608,7 @@ impl Runner {
             let item = next
                 .items
                 .get_mut(item_type)
+                .and_then(Value::as_array_mut)
                 .and_then(|list| list.iter_mut().find(|c| item_id(c) == Some(target)))
                 .ok_or_else(|| {
                     CoreError::new(
@@ -614,6 +640,10 @@ impl Runner {
     /// `null` with an empty payload.
     pub(crate) fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
         let outcome = self.mutate(id, |current| {
+            if shapes::is_array(&current.extra) {
+                // The message the TypeScript runner's minified code throws.
+                return Err(CoreError::command_failed("t.links is not iterable"));
+            }
             let mut next = current.clone();
             next.links.push(link.cloned().unwrap_or(Value::Null));
             let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
@@ -627,10 +657,12 @@ impl Runner {
     pub fn history(&self, id: &str) -> Envelope {
         let outcome = self.store.get(id).map(|instance| {
             let summary_source = instance.clone();
-            (
-                Outcome::new(Data::Events(instance.events), Vec::new()),
-                summary_source,
-            )
+            let data = if shapes::is_array(&instance.extra) {
+                Data::Absent
+            } else {
+                Data::Events(instance.events)
+            };
+            (Outcome::new(data, Vec::new()), summary_source)
         });
         self.summarized("history", outcome)
     }
@@ -638,11 +670,14 @@ impl Runner {
     /// Checks the hash chain.
     #[implements("FR-013-AC-2", "FR-013-AC-3")]
     pub fn verify(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).map(|instance| {
-            (
-                Outcome::new(Data::Chain(verify_chain(&instance.events)), Vec::new()),
-                instance,
-            )
+        let outcome = self.store.get(id).and_then(|instance| {
+            if shapes::is_array(&instance.extra) {
+                return Err(CoreError::command_failed(
+                    "Cannot read properties of undefined (reading 'entries')",
+                ));
+            }
+            let chain = Data::Chain(verify_chain(&instance.events));
+            Ok((Outcome::new(chain, Vec::new()), instance))
         });
         self.summarized("verify-chain", outcome)
     }
@@ -671,7 +706,10 @@ impl Runner {
             name: input.name.clone().unwrap_or_else(|| def.name.clone()),
             targets: input.targets.clone(),
             phase: def.initial_phase.clone(),
-            gate_config,
+            gate_config: gate_config
+                .into_iter()
+                .map(|(key, mode)| Ok((key, encode(&mode)?)))
+                .collect::<Result<_>>()?,
             open_gates: Some(Vec::new()),
             satisfied_gates: Some(Vec::new()),
             items: IndexMap::new(),
@@ -746,6 +784,13 @@ impl Runner {
     /// Loads the definition a run is pinned to.
     #[implements("FR-003-AC-5")]
     fn resolve(&self, instance: &Instance) -> Result<Workflow> {
+        if let Some(reference) = &instance.skill_path {
+            if shapes::is_array(&reference.extra) {
+                return Err(CoreError::command_failed(
+                    "The \"paths[0]\" argument must be of type string. Received undefined",
+                ));
+            }
+        }
         let found = match &instance.skill_path {
             Some(reference) => load_skill_with(&self.skill_root(reference), &self.js)?
                 .into_iter()
@@ -764,7 +809,11 @@ impl Runner {
                         "Workflow definition '{}' does not match instance hash.",
                         instance.def_name
                     ),
-                    json!({ "id": instance.id, "defName": instance.def_name }),
+                    if shapes::is_array(&instance.extra) {
+                        json!({})
+                    } else {
+                        json!({ "id": instance.id, "defName": instance.def_name })
+                    },
                 )
             })
     }
@@ -1045,7 +1094,7 @@ impl Runner {
         let mode = current
             .gate_config
             .get(&key)
-            .copied()
+            .and_then(|mode| GateMode::deserialize(mode).ok())
             .unwrap_or(transition.default_gate);
         let satisfied = current
             .satisfied_gates
@@ -1139,6 +1188,9 @@ impl Runner {
         if eligible.is_empty() {
             return Ok(None);
         }
+        // A run written under an id that is no file name is refused before an
+        // artifact of it is written.
+        check_id(&advanced.id)?;
         let skill = advanced
             .skill_path
             .as_ref()
@@ -1227,9 +1279,10 @@ impl Runner {
         let position = current
             .items
             .get(item_type)
+            .and_then(Value::as_array)
             .and_then(|list| list.iter().position(|c| item_id(c) == Some(interview_id)));
         let existing = position
-            .and_then(|i| current.items.get(item_type)?.get(i))
+            .and_then(|i| items_of(&current, item_type).get(i))
             .and_then(Value::as_object);
         let answered_at = self.now()?;
         let mut item = match existing {
@@ -1256,7 +1309,7 @@ impl Runner {
         }
 
         let mut next = current.clone();
-        let list = next.items.entry(item_type.clone()).or_default();
+        let list = list_of(&mut next, item_type)?;
         match position.and_then(|i| list.get_mut(i)) {
             Some(slot) => *slot = Value::Object(item),
             None => list.push(Value::Object(item)),
@@ -1446,26 +1499,28 @@ fn complete(
     } else {
         vec![status()]
     };
+    // A run that is an array has none of the fields reported about a run.
+    let run = (!shapes::is_array(&instance.extra)).then_some(instance);
     Envelope::Completed(Box::new(Completed {
         ok: outcome.ok,
         command,
-        instance_id: Some(id.clone()),
+        instance_id: run.map(|r| r.id.clone()),
         state: outcome.state,
-        summary: instance.summary(),
+        summary: run.map(Instance::summary),
         data: outcome.data,
         events: outcome.events,
         error: outcome.error,
         recipe_steps: outcome.recipe_steps,
         interview_followups: outcome.interview_followups,
-        current_phase: instance.phase.clone(),
+        current_phase: run.map(|r| r.phase.clone()),
         transitions_available: is_run.then(Vec::new),
         open_gates: if is_run {
             instance.open_gates.clone().unwrap_or_default()
         } else {
             Vec::new()
         },
-        state_version: instance.state_version,
-        def_hash: is_run.then(|| instance.def_hash.clone()),
+        state_version: run.map(|r| r.state_version),
+        def_hash: run.filter(|_| is_run).map(|r| r.def_hash.clone()),
         cli_version: version(),
         next_action_commands: next_actions.iter().map(|a| a.command.clone()).collect(),
         next_actions,

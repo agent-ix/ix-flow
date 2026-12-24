@@ -130,8 +130,6 @@ Behaviour with no requirement before this record (inferred): `progress`,
 `--gate-mode`, `--gate`, `ack --kind` (accepted and ignored), the `resume`
 guidance text, the no-event result of an unchanged `record-answers`.
 
-## Differences decided
-
 ## The JavaScript parts
 
 JavaScript is used only where a JavaScript value has to be run:
@@ -171,17 +169,23 @@ Input the native runner refuses because a criterion requires it:
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | unknown flags, a value flag without a value (an empty `--id` or `--reviewer` included), unexpected positionals                                | FR-023-AC-4              |
 | JSON input with duplicate keys, a `__proto__` key (left out of the event hash), a number above 2^53 in magnitude, or nesting deeper than 2000 | FR-023-AC-4              |
-| a run id that is empty, `.`, `..` or holds a path separator                                                                                   | FR-023-AC-5              |
+| a run id that is empty, `.`, `..` or holds a path separator, also when a write takes it from inside a run file                                | FR-023-AC-5              |
 | artifact targets or sources that leave their root through a symlink                                                                           | FR-010-AC-4              |
 | an array where a definition or a provider declaration or result needs an object                                                               | FR-014-AC-4, FR-022-AC-6 |
 
-Refusals of unsafe input that no criterion requires, kept until the owner
-decides:
+As in the TypeScript runner:
 
-- a run file whose stored `id` is not its file name (`instance_id_invalid`);
-  the TypeScript runner writes the change into the run the `id` names;
-- an array where a run file needs an object;
-- a `__proto__` key in `SKILL.md` or `def.yaml`.
+- A change to a run file whose stored `id` is not its file name is read from and
+  written to the run that `id` names.
+- An array where a run file holds an object is read as the TypeScript runner
+  reads it, a field asked of it being undefined, and is written back as it was.
+  A run file that is itself an array is shown by `status`, `resume` and
+  `history`, and every other command on it fails with the TypeScript runner's
+  error.
+- A `__proto__` key in `SKILL.md` or `def.yaml` is read. As there, it is not
+  part of the definition hash, and its entry in `itemSchemas`, `linkSchemas`,
+  `artifactTemplates`, `interviews`, `recipes` or a step's `answers` is left out
+  of the definition.
 
 Other differences:
 
@@ -195,6 +199,9 @@ Other differences:
   call and the path. The writer lock is the native runner's own file, so a
   failure to open it has no TypeScript counterpart.
 - Aliases in YAML are limited as the TypeScript library limits them.
+- A run file that is itself an array has no summary and is left out of
+  `index.json`. The TypeScript runner can fail while sorting such an index,
+  after it has written another run.
 - A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,
   `LC_MESSAGES` or `LANG`.

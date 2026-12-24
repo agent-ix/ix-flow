@@ -595,3 +595,139 @@ test("a platform with no binary is named", () => {
     `no native binary for ${process.platform}-${process.arch}`,
   );
 });
+
+const GATED =
+  DEFINITION.replace("to: closed }", "to: closed, defaultGate: hitl }") +
+  "itemSchemas: { t: {} }\n";
+
+/** A run of `GATED` with its gate open, as the released runner writes it. */
+function releasedRun(): Record<string, any> {
+  const cwd = directory();
+  skill(cwd, GATED);
+  command("released", cwd, [...RUN, "--target", "a.md"]);
+  command("released", cwd, ["advance", "r", "closed"]);
+  // Relative, so that every directory resolves it to its own copy.
+  return {
+    ...runFile(cwd),
+    skillPath: { relative: "skill", absolute: "/nonexistent" },
+  };
+}
+
+/** Masks what differs between two writes of the same change. */
+const masked = (text: string) =>
+  text
+    .replace(/\b(evt|ack)_[0-9a-f-]{36}/g, "$1_")
+    .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "<time>")
+    .replace(/"(hash|prevHash)": "[0-9a-f]{64}"/g, (match, key) =>
+      match.includes("0".repeat(64)) ? match : `"${key}": "<hash>"`,
+    );
+
+/** One command on each runner over the same stored files: output and files. */
+function overFiles(
+  stored: Record<string, string>,
+  args: string[],
+): [string, string][] {
+  return (["released", "native"] as const).map((runner) => {
+    const cwd = directory();
+    skill(cwd, GATED);
+    for (const [path, content] of Object.entries(stored))
+      write(cwd, path, content);
+    const { out } = command(runner, cwd, args);
+    const files = Object.keys(stored).map((path) =>
+      readFileSync(join(cwd, path), "utf8"),
+    );
+    return [masked(out), masked(files.join(""))];
+  });
+}
+
+const CHANGES = (token: string) => [
+  ["status", "r"],
+  ["history", "r"],
+  ["verify", "r"],
+  ["progress", "r"],
+  ["ack", "r", token, "--reviewer", "x"],
+  ["advance", "r", "closed"],
+  ["add-item", "r", "t", "--item", '{"id":"i"}'],
+  ["link-items", "r", "--link", '{"from":"a","to":"b"}'],
+];
+
+test("a run file holding another id is changed as the released one does", () => {
+  trace("FR-012-AC-1", "FR-023-AC-1");
+  const run = releasedRun();
+  const stored = {
+    "flows/instances/r.json": JSON.stringify({ ...run, id: "other" }),
+    "flows/instances/other.json": JSON.stringify({ ...run, id: "other" }),
+  };
+  for (const args of CHANGES(run.openGates[0].token)) {
+    const [old, native] = overFiles(stored, args);
+    expect(native, args.join(" ")).toEqual(old);
+  }
+}, 60_000);
+
+test("an array where a run file holds an object is read as the released one does", () => {
+  trace("FR-012-AC-1", "FR-023-AC-1");
+  const run = releasedRun();
+  const values = Object.values;
+  const [first, ...rest] = run.events;
+  const shapes: Record<string, unknown> = {
+    run: values(run),
+    target: { ...run, targets: [["file", "a.md"]] },
+    openGate: { ...run, openGates: [values(run.openGates[0])] },
+    satisfiedGate: { ...run, satisfiedGates: [["a"]] },
+    skillPath: { ...run, skillPath: ["skill"] },
+    event: { ...run, events: [values(first), ...rest] },
+    lastEvent: { ...run, events: [first, values(run.events.at(-1))] },
+    actor: { ...run, events: [{ ...first, actor: ["agent"] }, ...rest] },
+    gateConfig: { ...run, gateConfig: [] },
+    items: { ...run, items: [] },
+    filledItems: { ...run, items: [["a"]] },
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const stored = { "flows/instances/r.json": JSON.stringify(shape) };
+    for (const args of CHANGES(run.openGates[0].token)) {
+      const [old, native] = overFiles(stored, args);
+      expect(native, `${name}: ${args.join(" ")}`).toEqual(old);
+    }
+  }
+}, 240_000);
+
+test("a __proto__ key in the skill YAML loads as the released one loads it", () => {
+  trace("FR-014-AC-1", "FR-023-AC-1");
+  const added = [
+    "itemSchemas: { __proto__: { type: object }, t: {} }\n",
+    "itemSchemas: { t: { properties: { __proto__: { type: string } } } }\n",
+    "linkSchemas: { __proto__: 1 }\n",
+    "artifactTemplates: { __proto__: { source: a, target: b } }\n",
+    "interviews: { __proto__: 1 }\n",
+    "recipes: { __proto__: 1 }\n",
+    "recipes: { r: { steps: [{ command: add-item, type: t, item: { id: i, __proto__: { x: 1 } } }] } }\n",
+    "recipes: { r: { steps: [{ command: record-answers, interviewId: q, answers: { __proto__: 1, k: v } }] } }\ninterviews: { q: { itemType: t, questions: [{ key: k, prompt: p, type: text, required: true }] } }\nitemSchemas: { t: {} }\n",
+    "__proto__: 1\n",
+    "systemOwnedItemTypes: [__proto__]\n",
+  ];
+  const skills = [
+    ...added.map((text) => ({ definition: DEFINITION + text, front: "" })),
+    { definition: DEFINITION, front: "__proto__: { a: 1 }\n" },
+    { definition: DEFINITION, front: "metadata:\n  __proto__: 1\n" },
+  ];
+  for (const { definition, front } of skills) {
+    const files = (at: string) => {
+      skill(at, definition);
+      if (front) {
+        const declared = front.startsWith("metadata")
+          ? `${front}  ix-flow-workflows: ./workflows\n`
+          : `${front}metadata:\n  ix-flow-workflows: ./workflows\n`;
+        write(at, "skill/SKILL.md", `---\n${declared}---\n`);
+      }
+    };
+    const { old, native } = both(files, RUN);
+    const label = front || definition;
+    expect(masked(native.out), label).toBe(masked(old.out));
+    if (old.status !== 0 || !definition.includes("recipes: { r:")) continue;
+    const [was, is] = (["released", "native"] as const).map((runner) => {
+      const cwd = runner === "released" ? old.cwd : native.cwd;
+      return masked(command(runner, cwd, ["recipe", "r", "r"]).out);
+    });
+    expect(is, label).toBe(was);
+  }
+}, 120_000);

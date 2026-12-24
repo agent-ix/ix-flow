@@ -142,56 +142,72 @@ fn a_deeply_nested_or_surrogate_run_is_read_and_listed() {
 
 #[trace("FR-012-AC-1")]
 #[test]
-fn a_run_file_holding_another_id_is_refused() {
+fn a_change_to_a_run_file_goes_to_the_id_it_holds() {
     let project = copy_of("");
-    let victim = project.read("state/instances/ts-run.json");
-    project.write("state/instances/other.json", &victim);
+    let held = project.read("state/instances/ts-run.json");
+    project.write("state/instances/other.json", &held);
+    let linked = flow(&project, &["link-items", "other", "--link", "{}"]);
+    assert_eq!(linked["instance_id"], "ts-run", "{linked}");
+    assert_eq!(project.read("state/instances/other.json"), held);
+    assert_ne!(project.read("state/instances/ts-run.json"), held);
+}
+
+#[trace("FR-023-AC-5")]
+#[test]
+fn a_stored_id_that_is_no_file_name_writes_nothing() {
+    let project = copy_of("");
+    let mut run = stored(&project, "ts-run");
+    run["id"] = json!("../escaped");
+    let held = run.to_string();
+    project.write("state/instances/ts-run.json", &held);
+    // The file the stored id would name, at the version a write would expect.
+    project.write("state/escaped.json", &held);
+    let token = run["openGates"][0]["token"].as_str().expect("a gate");
     for args in [
-        &["status", "other"][..],
-        &["link-items", "other", "--link", r#"{"from":"a","to":"b"}"#],
+        &["link-items", "ts-run", "--link", "{}"][..],
+        &["ack", "ts-run", token, "--reviewer", "r"],
     ] {
         let result = flow(&project, args);
         assert_eq!(result["error"]["code"], "instance_id_invalid", "{result}");
     }
-    assert_eq!(project.read("state/instances/ts-run.json"), victim);
-    assert_eq!(project.read("state/instances/other.json"), victim);
+    assert_eq!(project.read("state/escaped.json"), held);
+    assert_eq!(project.read("state/instances/ts-run.json"), held);
 }
 
 #[trace("FR-012-AC-1")]
 #[test]
-fn a_positional_array_is_not_a_run_file() {
+fn an_array_where_a_run_file_holds_an_object_is_written_back() {
     let project = copy_of("");
-    let run = stored(&project, "ts-run");
-    let fields = [
-        "id",
-        "defName",
-        "defVersion",
-        "defHash",
-        "writerVersion",
-        "name",
-        "targets",
-        "phase",
-        "gateConfig",
-        "openGates",
-        "satisfiedGates",
-        "items",
-        "links",
-        "artifacts",
-        "openQuestions",
-        "events",
-        "stateVersion",
-        "skillPath",
-    ];
-    let whole = Value::Array(fields.iter().map(|field| run[*field].clone()).collect());
-    let mut nested = run.clone();
-    nested["skillPath"] = json!(["skill", "/nonexistent/skill"]);
-    for document in [whole, nested] {
-        let text = document.to_string();
-        project.write("state/instances/ts-run.json", &text);
-        let result = flow(&project, &["status", "ts-run"]);
-        assert_eq!(result["error"]["code"], "workflow_command_failed");
-        assert_eq!(project.read("state/instances/ts-run.json"), text);
-    }
+    let mut run = stored(&project, "ts-run");
+    run["targets"] = json!([["file", "x"]]);
+    run["openGates"] = json!([["a gate"]]);
+    project.write("state/instances/ts-run.json", &run.to_string());
+    let status = flow(&project, &["status", "ts-run"]);
+    assert_eq!(
+        status["nextActions"][0], "ix-flow ack ts-run undefined --reviewer <user>",
+        "{status}"
+    );
+    let refused = flow(&project, &["ack", "ts-run", "undefined", "--reviewer", "r"]);
+    assert_eq!(refused["error"]["code"], "gate_token_invalid", "{refused}");
+    let linked = flow(&project, &["link-items", "ts-run", "--link", "{}"]);
+    assert_eq!(linked["ok"], true, "{linked}");
+    let after = stored(&project, "ts-run");
+    assert_eq!(after["targets"], run["targets"]);
+    assert_eq!(after["openGates"], run["openGates"]);
+}
+
+#[trace("FR-012-AC-1")]
+#[test]
+fn a_run_file_that_is_an_array_is_shown_and_never_written() {
+    let project = copy_of("");
+    let held = r#"["ts-run","review"]"#;
+    project.write("state/instances/ts-run.json", held);
+    let status = flow(&project, &["status", "ts-run"]);
+    assert_eq!(status["data"], json!(["ts-run", "review"]), "{status}");
+    assert_eq!(status["summary"], json!({}));
+    let linked = flow(&project, &["link-items", "ts-run", "--link", "{}"]);
+    assert_eq!(linked["ok"], false, "{linked}");
+    assert_eq!(project.read("state/instances/ts-run.json"), held);
 }
 
 #[trace("FR-013-AC-2", "FR-013-AC-3")]

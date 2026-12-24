@@ -20,6 +20,7 @@ use crate::json;
 use crate::package;
 use crate::runner::{AckInput, CreateInput, Runner, Source};
 use crate::schema;
+use crate::shapes;
 use crate::skill::{Batch, Script, Workflow};
 use crate::store::{Runs, Store};
 use crate::template;
@@ -73,7 +74,9 @@ impl Runs for HostStore {
     }
 
     fn get(&self, id: &str) -> Result<Instance> {
-        decode(self.0.call("store.get", json!({ "id": id }))?)
+        let mut run = self.0.call("store.get", json!({ "id": id }))?;
+        shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
+        decode(run)
     }
 
     fn append_and_save(
@@ -299,6 +302,15 @@ fn truthy(value: &Value) -> bool {
     }
 }
 
+/// One field of a run, read as a run file's is.
+fn decode_run<T: serde::de::DeserializeOwned + serde::Serialize>(
+    mut run: Value,
+    field: &str,
+) -> Result<T> {
+    shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
+    decode(run[field].take())
+}
+
 /// A built-in condition, for JavaScript code that calls one. It decodes only
 /// what the condition reads, as the TypeScript condition does.
 fn invariant(asked: &Value) -> Result<Value> {
@@ -323,7 +335,7 @@ fn invariant(asked: &Value) -> Result<Value> {
                 let wrapped = json!({ "interviews": { "asked": given } });
                 let mut read = schema::readable(wrapped);
                 interview = Some(decode(read["interviews"]["asked"].take())?);
-                items = decode(instance["items"].clone())?;
+                items = decode_run(json!({ "items": instance["items"] }), "items")?;
             }
         }
     }
@@ -350,10 +362,14 @@ fn commit(asked: &Value, cwd: &Path) -> Result<()> {
     let root = template::resolve(cwd, Path::new(text(asked, "stateDir")));
     let store = Store::new(root);
     if text(asked, "operation") == "create" {
-        return store.create(&decode(asked["instance"].clone())?);
+        let mut run = asked["instance"].clone();
+        shapes::read_run(&mut run).map_err(CoreError::command_failed)?;
+        return store.create(&decode(run)?);
     }
-    let events: Vec<Event> = decode(asked["events"].clone())?;
-    let next: Instance = decode(asked["state"].clone())?;
+    let events: Vec<Event> = decode_run(json!({ "events": asked["events"] }), "events")?;
+    let mut state = asked["state"].clone();
+    shapes::read_run(&mut state).map_err(CoreError::command_failed)?;
+    let next: Instance = decode(state)?;
     let expected = asked["expectedVersion"]
         .as_u64()
         .ok_or_else(|| CoreError::command_failed("expectedVersion is required"))?;
