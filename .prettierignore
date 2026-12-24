@@ -48,3 +48,4 @@ hooks/types/claude-code.d.ts
 rust/target/
 # Fixtures recorded from the TypeScript runner, byte for byte
 rust/tests/fixtures/
+/native/
