@@ -7,7 +7,7 @@ use ix_trace_rs::implements;
 use regex::Regex;
 use serde_json::{Map, Number, Value};
 use yaml_rust2::parser::{Event, Parser, Tag};
-use yaml_rust2::scanner::{ScanError, TScalarStyle};
+use yaml_rust2::scanner::{Marker, ScanError, TScalarStyle};
 
 use crate::json::{self, MAX_DEPTH};
 
@@ -405,6 +405,8 @@ struct Builder<'a> {
     expanded: usize,
     /// The text, for the comments a printed key keeps.
     source: Vec<char>,
+    /// Where each line of the text starts, in characters.
+    lines: Vec<usize>,
     /// Where the last event started.
     at: usize,
     /// The scan failure of the last event, which carries where it happened.
@@ -415,7 +417,7 @@ impl Builder<'_> {
     fn next(&mut self) -> Parsed<Event> {
         match self.parser.next_token() {
             Ok((event, marker)) => {
-                self.at = marker.index();
+                self.at = char_index(&self.lines, &marker);
                 Ok(event)
             }
             Err(e) => {
@@ -579,6 +581,25 @@ impl Builder<'_> {
     }
 }
 
+/// Where each line starts, in characters.
+fn line_starts(source: &[char]) -> Vec<usize> {
+    let ends = source.iter().enumerate().filter(|(at, c)| match c {
+        '\n' => true,
+        '\r' => source.get(at + 1) != Some(&'\n'),
+        _ => false,
+    });
+    std::iter::once(0)
+        .chain(ends.map(|(at, _)| at + 1))
+        .collect()
+}
+
+/// The character a marker stands at. Its own index counts the bytes, not the
+/// characters, of a block scalar, so its line and column are read instead.
+fn char_index(lines: &[usize], marker: &Marker) -> usize {
+    let start = lines.get(marker.line().saturating_sub(1));
+    start.map_or(marker.index(), |start| start + marker.col())
+}
+
 /// A mapping key, spelled as a JavaScript object spells it. The same scalar
 /// written twice is refused, as the TypeScript library refuses it.
 fn key(value: Value, repr: &Repr, seen: &mut HashSet<String>) -> Parsed<String> {
@@ -590,6 +611,9 @@ fn key(value: Value, repr: &Repr, seen: &mut HashSet<String>) -> Parsed<String> 
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
     };
+    if matches!(key.as_str(), json::DATE | json::BYTES) {
+        return Err(format!("the key '{key}' is not allowed"));
+    }
     if !seen.insert(format!("{kind:?}{key}")) {
         return Err("duplicate mapping key".to_owned());
     }
@@ -684,9 +708,11 @@ pub(crate) fn parse(text: &str) -> Parsed<Value> {
     // one leaves fewer escaped pairs.
     let mut retries = text.matches(":\t").count();
     loop {
+        let source: Vec<char> = text.chars().collect();
         let mut builder = Builder {
             parser: Parser::new_from_str(&text),
-            source: text.chars().collect(),
+            lines: line_starts(&source),
+            source,
             at: 0,
             anchors: HashMap::new(),
             nodes: 0,
@@ -695,7 +721,7 @@ pub(crate) fn parse(text: &str) -> Parsed<Value> {
         };
         let read = document(&mut builder);
         let mended = builder.failed.as_ref().and_then(|e| {
-            let at = e.marker().index();
+            let at = char_index(&builder.lines, e.marker());
             if e.info()
                 .contains("must be followed by a valid YAML whitespace")
             {

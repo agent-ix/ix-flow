@@ -170,11 +170,18 @@ test("unreadable input is refused with the released codes", () => {
     [bad, RUN],
     [unreadable, RUN],
     [broken, ["status", "r"]],
-    [broken, ["add-item", "r", "t", "--item", "{ not"]],
-    [broken, ["add-item", "r", "t", "--item-file", "absent.json"]],
   ] as const) {
     const { old, native } = both(files, [...args]);
     expect(codeOf(native.out), args.join(" ")).toBe(codeOf(old.out));
+  }
+  // A refused flag carries no code, so its status and words are read.
+  for (const [flag, value, words] of [
+    ["--item", "{ not", "add-item --item is not valid JSON"],
+    ["--item-file", "absent.json", "add-item --item-file could not be read"],
+  ] as const) {
+    const { native } = both(broken, ["add-item", "r", "t", flag, value]);
+    expect(native.status, native.out).not.toBe(0);
+    expect(native.out).toContain(words);
   }
 }, 60_000);
 
@@ -632,11 +639,6 @@ const unshaped = <T>(answers: T): T =>
 const masked = (text: string) =>
   text
     .replace(UNSHAPED, "$1<why>")
-    // The words of a failure differ; its code and what it leaves must not.
-    .replace(
-      /("code": "command_failed",\s*"message": )"(?:\\.|[^"\\])*"/g,
-      '$1"<why>"',
-    )
     .replace(/\b(evt|ack)_[0-9a-f-]{36}/g, "$1_")
     // Each runner names its own version.
     .replace(/(\\?"cli_version\\?": \\?")[^"\\]+/g, "$1<version>")
@@ -892,7 +894,6 @@ function losing(
 const plain = (value: unknown) => {
   const answer = JSON.parse(JSON.stringify(value));
   delete answer.cli_version;
-  if (answer.error?.code === "command_failed") delete answer.error.message;
   return answer;
 };
 

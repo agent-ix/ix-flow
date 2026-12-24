@@ -320,8 +320,8 @@ impl<'de> Visitor<'de> for Strict {
         let child = self.child()?;
         let mut map = Map::new();
         while let Some(key) = access.next_key::<String>()? {
-            if key == "__proto__" {
-                return Err(A::Error::custom("the key '__proto__' is not allowed"));
+            if matches!(key.as_str(), "__proto__" | DATE | BYTES) {
+                return Err(A::Error::custom(format!("the key '{key}' is not allowed")));
             }
             let value = access.next_value_seed(child)?;
             if map.insert(key.clone(), value).is_some() {

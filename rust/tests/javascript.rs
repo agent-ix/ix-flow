@@ -357,3 +357,54 @@ fn a_lone_surrogate_is_refused_and_an_unquoted_escape_is_text() {
         "{refused}"
     );
 }
+
+#[trace("FR-023-AC-1")]
+#[test]
+fn an_escaped_pair_after_a_non_ascii_literal_block_is_read() {
+    let project = Project::new();
+    let euros = "\u{20ac}".repeat(200);
+    project.skill(&format!(
+        "name: w\nversion: \"1\"\ndescription: |\n  {euros}\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ const: {{ x: \"\\uD83D\\uDE00\" }} }}\n"
+    ));
+    let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    assert_eq!(created["ok"], true, "{created}");
+    let item = "{\"x\":\"\u{1f600}\"}";
+    let (added, _) = flow(&project, &["add-item", "r", "t", "--item", item]);
+    assert_eq!(added["ok"], true, "{added}");
+}
+
+#[trace("FR-023-AC-4")]
+#[test]
+fn the_date_and_binary_marker_keys_are_refused() {
+    for key in ['\u{10e001}', '\u{10e002}'] {
+        let project = Project::new();
+        project.skill("name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n");
+        let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+        assert_eq!(created["ok"], true, "{created}");
+        let item = format!("{{\"x\":{{\"{key}\":[1]}}}}");
+        let args = [
+            "add-item",
+            "r",
+            "t",
+            "--item",
+            &item,
+            "--state-dir",
+            "flows",
+        ];
+        let added = program(&project, &args, None);
+        assert_ne!(added.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&added.stderr);
+        assert!(said.contains("is not allowed"), "{said}");
+
+        let project = Project::new();
+        project.skill(&format!(
+            "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ \"\\U{:08X}\": 1 }}\n",
+            u32::from(key)
+        ));
+        let (refused, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+        assert_eq!(
+            refused["error"]["code"], "definition_yaml_parse_failed",
+            "{refused}"
+        );
+    }
+}
