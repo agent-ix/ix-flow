@@ -308,7 +308,7 @@ fn items_and_links_follow_ownership_rules() {
 fn malformed_command_lines_change_nothing() {
     let project = started(GATED);
     let before = project.read("flows/instances/r.json");
-    let deep = format!("{}{}", "[".repeat(2001), "]".repeat(2001));
+    let deep = format!("{}{}", "[".repeat(3000), "]".repeat(3000));
     for args in [
         &["advance", "r", "review", "--force"][..],
         &["advance", "r", "review", "extra"],

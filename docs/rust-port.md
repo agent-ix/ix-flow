@@ -178,5 +178,7 @@ Other differences:
 - A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,
   `LC_MESSAGES` or `LANG`.
+- A program that embeds the Rust library needs a large stack to read documents
+  nested near the 2000 levels the program accepts.
 - The Rust library has no in-process JavaScript plugin registry; a JavaScript
   host uses `./host`.

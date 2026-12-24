@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
 /// Deepest nesting accepted in input, definitions and stored files.
+///
+/// Reading a document near this bound takes far more stack than a default
+/// thread has; [`crate::cli::main_from_env`] runs on a thread that has it.
 pub const MAX_DEPTH: usize = 2000;
 
 /// Largest magnitude a JSON number keeps exactly in the TypeScript runner.

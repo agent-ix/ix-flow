@@ -172,6 +172,14 @@ fn documents_the_typescript_runner_reads_are_read() {
 
     let item = format!(r#"{{"id":"n","lone":"\ud800","deep":{nested}}}"#);
     succeeds(&project, &["add-item", "r", "t", "--item", &item]);
+    // Close to the bound the program reads and hashes on its own large stack.
+    let item = format!(
+        r#"{{"id":"m","deep":{}1{}}}"#,
+        "[".repeat(1990),
+        "]".repeat(1990)
+    );
+    succeeds(&project, &["add-item", "r", "t", "--item", &item]);
+    succeeds(&project, &["status", "r"]);
 
     let path = "flows/instances/r.json";
     assert!(project.read(path).contains(r"\ud800"));
