@@ -618,6 +618,8 @@ function releasedRun(): ReturnType<typeof JSON.parse> {
 const masked = (text: string) =>
   text
     .replace(/\b(evt|ack)_[0-9a-f-]{36}/g, "$1_")
+    // Each runner names its own version.
+    .replace(/(\\?"cli_version\\?": \\?")[^"\\]+/g, "$1<version>")
     .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "<time>")
     .replace(/"(hash|prevHash)": "[0-9a-f]{64}"/g, (match, key) =>
       match.includes("0".repeat(64)) ? match : `"${key}": "<hash>"`,
