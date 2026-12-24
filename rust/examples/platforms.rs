@@ -44,13 +44,11 @@ const HOSTS: [(&str, &str, &str); 4] = [
 
 /// `<process.platform>-<process.arch>` and the Rust target built for it. Linux
 /// is linked statically, so it does not depend on the C library it lands on.
-const PLATFORMS: [(&str, &str); 6] = [
+const PLATFORMS: [(&str, &str); 4] = [
     ("linux-x64", "x86_64-unknown-linux-musl"),
     ("linux-arm64", "aarch64-unknown-linux-musl"),
     ("darwin-x64", "x86_64-apple-darwin"),
     ("darwin-arm64", "aarch64-apple-darwin"),
-    ("win32-x64", "x86_64-pc-windows-gnu"),
-    ("win32-arm64", "aarch64-pc-windows-gnullvm"),
 ];
 
 type Done<T> = Result<T, Box<dyn Error>>;
@@ -137,16 +135,11 @@ fn main() -> Done<()> {
             crate_dir,
             Some(&zig),
         )?;
-        let program = if platform.starts_with("win32") {
-            "ix-flow.exe"
-        } else {
-            "ix-flow"
-        };
         let into = native.join(platform);
         fs::create_dir_all(&into)?;
         fs::copy(
-            target.join(rust).join("release").join(program),
-            into.join(program),
+            target.join(rust).join("release").join("ix-flow"),
+            into.join("ix-flow"),
         )?;
     }
     Ok(())

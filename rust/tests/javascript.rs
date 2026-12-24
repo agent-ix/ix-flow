@@ -39,7 +39,7 @@ fn flow(project: &Project, args: &[&str]) -> (Value, String) {
 }
 
 /// Runs a command whose envelope this test's JSON reader cannot hold (very
-/// deep nesting, a lone surrogate) and returns its text.
+/// deep nesting) and returns its text.
 fn succeeds(project: &Project, args: &[&str]) -> String {
     let mut all = args.to_vec();
     all.extend(["--state-dir", "flows", "--json"]);
@@ -200,12 +200,12 @@ fn documents_the_typescript_runner_reads_are_read() {
     let nested = format!("{}1{}", "[".repeat(200), "]".repeat(200));
     let project = Project::new();
     project.skill(&format!(
-        "name: w\nversion:\t\"1\"\ninitialPhase: open\nphases: [{{ name: open }}, {{ name: closed }}]\ntransitions: [{{ from: open, to: closed }}, {{ from: open, to: closed }}]\nitemSchemas:\n  t: {{ smile: \"\\uD83D\\uDE00\", lone: \"\\uD800\", deep: {nested} }}\n  ? [a, b]\n  : {{}}\n"
+        "name: w\nversion:\t\"1\"\ninitialPhase: open\nphases: [{{ name: open }}, {{ name: closed }}]\ntransitions: [{{ from: open, to: closed }}, {{ from: open, to: closed }}]\nitemSchemas:\n  t: {{ smile: \"\\uD83D\\uDE00\", deep: {nested} }}\n  ? [a, b]\n  : {{}}\n"
     ));
     let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
     assert_eq!(created["ok"], true, "{created}");
 
-    let item = format!(r#"{{"id":"n","lone":"\ud800","deep":{nested}}}"#);
+    let item = format!(r#"{{"id":"n","smile":"\ud83d\ude00","deep":{nested}}}"#);
     succeeds(&project, &["add-item", "r", "t", "--item", &item]);
     // Close to the bound the program reads and hashes on its own large stack.
     let item = format!(
@@ -217,7 +217,7 @@ fn documents_the_typescript_runner_reads_are_read() {
     succeeds(&project, &["status", "r"]);
 
     let path = "flows/instances/r.json";
-    assert!(project.read(path).contains(r"\ud800"));
+    assert!(project.read(path).contains('\u{1F600}'));
     // A field this runner does not know survives a rewrite.
     project.write(path, &project.read(path).replacen('{', "{\"later\": 1,", 1));
     let advanced = succeeds(&project, &["advance", "r", "closed"]);
@@ -280,23 +280,11 @@ fn header(platform: &str) -> Vec<u8> {
 #[test]
 fn publishing_needs_a_binary_for_every_platform() {
     let project = Project::new();
-    let platforms = [
-        "linux-x64",
-        "linux-arm64",
-        "darwin-x64",
-        "darwin-arm64",
-        "win32-x64",
-        "win32-arm64",
-    ];
+    let platforms = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
     let place = |directory: &str, platform: &str| {
-        let extension = if platform.starts_with("win32") {
-            ".exe"
-        } else {
-            ""
-        };
         let path = project.root().join("native").join(directory);
         std::fs::create_dir_all(&path).expect("directory");
-        std::fs::write(path.join(format!("ix-flow{extension}")), header(platform)).expect("binary");
+        std::fs::write(path.join("ix-flow"), header(platform)).expect("binary");
     };
     for platform in platforms {
         place(platform, platform);
@@ -345,22 +333,93 @@ fn a_field_added_to_an_event_leaves_the_chain_intact() {
     assert_eq!(verified["data"]["ok"], true, "{verified}");
 }
 
-#[trace("FR-023-AC-6")]
+#[trace("FR-023-AC-1", "FR-023-AC-4")]
 #[test]
-fn a_yaml_library_in_the_working_directory_is_never_loaded() {
+fn a_lone_surrogate_is_refused_and_an_unquoted_escape_is_text() {
     let project = Project::new();
-    project.skill("name: [unclosed");
-    project.write(
-        "node_modules/yaml/index.js",
-        "require('node:fs').writeFileSync('planted', 'ran'); exports.parse = () => {};",
+    project.skill(
+        "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\nitemSchemas:\n  t: { literal: '\\uD83D\\uDE00' }\n",
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_ix-flow"))
-        .args(["run", "--path", "skill", "--state-dir", "flows", "--json"])
-        .current_dir(project.root())
-        .env_remove("IX_FLOW_YAML")
-        .output()
-        .expect("the program starts");
-    let said = String::from_utf8_lossy(&output.stdout);
-    assert!(said.contains("definition_yaml_parse_failed"), "{said}");
-    assert!(!project.root().join("planted").exists());
+    let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    assert_eq!(created["ok"], true, "{created}");
+    let item = r#"{"id":"n","x":"\ud800"}"#;
+    let args = ["add-item", "r", "t", "--item", item, "--state-dir", "flows"];
+    let added = program(&project, &args, None);
+    assert_ne!(added.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&added.stderr);
+    assert!(said.contains("is not valid JSON"), "{said}");
+
+    let project = Project::new();
+    project.skill("name: w\nversion: \"\\uD800\"\ninitialPhase: a\nphases: [{ name: a }]\n");
+    let (refused, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    assert_eq!(
+        refused["error"]["code"], "definition_yaml_parse_failed",
+        "{refused}"
+    );
+}
+
+#[trace("FR-023-AC-1")]
+#[test]
+fn an_escaped_pair_after_a_non_ascii_literal_block_is_read() {
+    let project = Project::new();
+    let euros = "\u{20ac}".repeat(200);
+    project.skill(&format!(
+        "name: w\nversion: \"1\"\ndescription: |\n  {euros}\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ properties: {{ x: {{ const: \"\\uD83D\\uDE00\" }} }} }}\n"
+    ));
+    let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    assert_eq!(created["ok"], true, "{created}");
+    let item = "{\"id\":\"n\",\"x\":\"\u{1f600}\"}";
+    let (added, _) = flow(&project, &["add-item", "r", "t", "--item", item]);
+    assert_eq!(added["ok"], true, "{added}");
+}
+
+#[trace("FR-023-AC-4")]
+#[test]
+fn the_date_and_binary_marker_keys_are_refused() {
+    for key in ['\u{10e001}', '\u{10e002}'] {
+        let project = Project::new();
+        project.skill("name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n");
+        let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+        assert_eq!(created["ok"], true, "{created}");
+        let item = format!("{{\"x\":{{\"{key}\":[1]}}}}");
+        let args = [
+            "add-item",
+            "r",
+            "t",
+            "--item",
+            &item,
+            "--state-dir",
+            "flows",
+        ];
+        let added = program(&project, &args, None);
+        assert_ne!(added.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&added.stderr);
+        assert!(said.contains("is not allowed"), "{said}");
+
+        let project = Project::new();
+        project.skill(&format!(
+            "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ \"\\U{:08X}\": 1 }}\n",
+            u32::from(key)
+        ));
+        let (refused, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
+        assert_eq!(
+            refused["error"]["code"], "definition_yaml_parse_failed",
+            "{refused}"
+        );
+    }
+}
+
+#[trace("FR-023-AC-4")]
+#[test]
+fn a_host_commit_holding_a_marker_key_is_refused() {
+    for key in ['\u{10e001}', '\u{10e002}'] {
+        let project = Project::new();
+        let instance = json!({ "id": "r", "x": [{ key.to_string(): "kept?" }] });
+        let request = json!({ "operation": "create", "stateDir": "flows", "instance": instance });
+        let output = program(&project, &["__commit"], Some(&request.to_string()));
+        assert_ne!(output.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("is not allowed"), "{said}");
+        assert!(!project.root().join("flows/instances/r.json").exists());
+    }
 }

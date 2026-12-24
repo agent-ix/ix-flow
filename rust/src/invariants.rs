@@ -115,7 +115,7 @@ impl<'a> Facts<'a> {
 #[implements("FR-015-AC-1", "FR-015-AC-3")]
 pub(crate) fn run_built_in(name: &str, facts: &Facts<'_>) -> Result<Built> {
     Ok(match name {
-        "acyclic" => Built::Verdict(acyclic(&jsv::elements(facts.links, "e.links")?)),
+        "acyclic" => Built::Verdict(acyclic(&jsv::elements(facts.links, "links")?)),
         "no_open_questions" => Built::Verdict(no_open_questions(facts.open_questions)?),
         _ => interview_complete(facts)?,
     })
@@ -137,7 +137,7 @@ fn interview_complete(facts: &Facts<'_>) -> Result<Built> {
             json!({ "interviewId": arg }),
         ));
     };
-    let Some(answers) = answers_of(facts.items, &interview.item_type, arg, "a")? else {
+    let Some(answers) = answers_of(facts.items, &interview.item_type, arg)? else {
         return Ok(refused(
             "invariant_interview_no_answers",
             json!({ "interviewId": arg, "itemType": interview.item_type }),
@@ -224,19 +224,17 @@ fn acyclic(links: &[Value]) -> Verdict {
     Ok(())
 }
 
-/// The answers `t.items[itemType] ?? []` holds for an interview; `callee` is
-/// how the released code names that list.
+/// The answers `items[itemType] ?? []` holds for an interview.
 fn answers_of(
     items: Option<&Value>,
     item_type: &str,
     interview_id: &str,
-    callee: &str,
 ) -> Result<Option<Map<String, Value>>> {
-    let list = jsv::member(items, item_type)?;
+    let list = jsv::read(items, item_type)?;
     let list = list.as_deref().filter(|list| !list.is_null());
     let list = match list {
         None => Vec::new(),
-        some => jsv::elements(some, callee)?,
+        some => jsv::elements(some, "items")?,
     };
     let item = list
         .iter()
@@ -413,7 +411,7 @@ pub fn follow_ups(definition: &Definition, instance: &Instance) -> Result<Vec<Fo
             continue;
         };
         let items = instance.get("items");
-        let Some(answers) = answers_of(items, &interview.item_type, id, "c")? else {
+        let Some(answers) = answers_of(items, &interview.item_type, id)? else {
             continue;
         };
         for question in &interview.questions {

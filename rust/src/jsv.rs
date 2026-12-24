@@ -1,9 +1,7 @@
-//! What JavaScript does with a value read from a run file.
+//! How a value read from a run file is used.
 //!
-//! The TypeScript runner uses a run as it parsed it, without checking it, so a
-//! missing or wrong-typed field behaves as it does in JavaScript: a property is
-//! undefined, or using it throws a `TypeError`. These are those rules, with the
-//! words of the errors.
+//! A run is used as it was parsed, without checking it first: a property may be
+//! absent, and using an absent or wrong-typed one is an error.
 
 use std::borrow::Cow;
 
@@ -11,30 +9,6 @@ use serde_json::{Map, Number, Value};
 
 use crate::error::{CoreError, Result};
 use crate::json;
-
-/// The members every object inherits, each with its `length` as a function.
-const INHERITED: &[(&str, Option<u32>)] = &[
-    ("__proto__", None),
-    ("constructor", Some(1)),
-    ("hasOwnProperty", Some(1)),
-    ("isPrototypeOf", Some(1)),
-    ("propertyIsEnumerable", Some(1)),
-    ("toLocaleString", Some(0)),
-    ("toString", Some(0)),
-    ("valueOf", Some(0)),
-    ("__defineGetter__", Some(2)),
-    ("__defineSetter__", Some(2)),
-    ("__lookupGetter__", Some(1)),
-    ("__lookupSetter__", Some(1)),
-];
-
-/// The `length` of the member `name` that every object inherits, if it is one.
-pub(crate) fn inherited(name: &str) -> Option<Option<u32>> {
-    INHERITED
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, length)| *length)
-}
 
 /// Whether the value is `undefined` or `null`.
 pub(crate) fn nullish(value: Option<&Value>) -> bool {
@@ -72,11 +46,8 @@ pub(crate) fn string(value: Option<&Value>) -> String {
     }
 }
 
-fn units(text: &str) -> Vec<Value> {
-    json::units(text)
-        .into_iter()
-        .map(|unit| Value::from(json::unit_text(unit)))
-        .collect()
+fn chars(text: &str) -> Vec<Value> {
+    text.chars().map(|c| Value::from(c.to_string())).collect()
 }
 
 /// `value[key]`, where `value` may be anything.
@@ -86,8 +57,10 @@ pub(crate) fn prop<'a>(value: Option<&'a Value>, key: &str) -> Option<Cow<'a, Va
         Value::Object(map) => map.get(key).map(Cow::Borrowed),
         Value::Array(items) if key == "length" => Some(Cow::Owned(items.len().into())),
         Value::Array(items) => items.get(index()?).map(Cow::Borrowed),
-        Value::String(text) if key == "length" => Some(Cow::Owned(json::units(text).len().into())),
-        Value::String(text) => units(text).into_iter().nth(index()?).map(Cow::Owned),
+        Value::String(text) if key == "length" => {
+            Some(Cow::Owned(text.encode_utf16().count().into()))
+        }
+        Value::String(text) => chars(text).into_iter().nth(index()?).map(Cow::Owned),
         _ => None,
     }
 }
@@ -96,39 +69,34 @@ fn thrown(message: String) -> CoreError {
     CoreError::command_failed(message)
 }
 
-/// `value[key]`, which throws for `undefined` and `null`.
+/// `value[key]`, an error for a missing or null `value`.
 pub(crate) fn read<'a>(value: Option<&'a Value>, key: &str) -> Result<Option<Cow<'a, Value>>> {
     match value {
-        None => Err(thrown(format!(
-            "Cannot read properties of undefined (reading '{key}')"
-        ))),
-        Some(Value::Null) => Err(thrown(format!(
-            "Cannot read properties of null (reading '{key}')"
+        None | Some(Value::Null) => Err(thrown(format!(
+            "the run file holds no object to read '{key}' from"
         ))),
         some => Ok(prop(some, key)),
     }
 }
 
-/// The array `value.method` is called on; `callee` is how the released code
-/// names the value.
-pub(crate) fn array<'a>(
-    value: Option<&'a Value>,
-    callee: &str,
-    method: &str,
-) -> Result<&'a Vec<Value>> {
+fn not_a_list(field: &str) -> CoreError {
+    thrown(format!("'{field}' in the run file is not a list"))
+}
+
+/// The array the run file holds as `field`.
+pub(crate) fn array<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a Vec<Value>> {
     match value {
         Some(Value::Array(items)) => Ok(items),
-        value if nullish(value) => read(value, method).map(|_| unreachable!("nullish throws")),
-        _ => Err(thrown(format!("{callee}.{method} is not a function"))),
+        _ => Err(not_a_list(field)),
     }
 }
 
-/// What `[...value]` and `for of value` visit.
-pub(crate) fn elements(value: Option<&Value>, callee: &str) -> Result<Vec<Value>> {
+/// The items of a list, or the characters of a string.
+pub(crate) fn elements(value: Option<&Value>, field: &str) -> Result<Vec<Value>> {
     match value {
         Some(Value::Array(items)) => Ok(items.clone()),
-        Some(Value::String(text)) => Ok(text.chars().map(|c| Value::from(c.to_string())).collect()),
-        _ => Err(thrown(format!("{callee} is not iterable"))),
+        Some(Value::String(text)) => Ok(chars(text)),
+        _ => Err(not_a_list(field)),
     }
 }
 
@@ -144,7 +112,7 @@ pub(crate) fn spread(value: Option<&Value>) -> Map<String, Value> {
     match value {
         Some(Value::Object(map)) => map.clone(),
         Some(Value::Array(items)) => indexed(items.clone()),
-        Some(Value::String(text)) => indexed(units(text)),
+        Some(Value::String(text)) => indexed(chars(text)),
         _ => Map::new(),
     }
 }
@@ -188,38 +156,11 @@ pub(crate) fn object(fields: &[(&str, Option<&Value>)]) -> Value {
     )
 }
 
-/// How Node names a value it refuses as a path.
-pub(crate) fn received(value: Option<&Value>) -> String {
-    match value {
-        None => "undefined".to_owned(),
-        Some(Value::Null) => "null".to_owned(),
-        Some(Value::Bool(b)) => format!("type boolean ({b})"),
-        Some(Value::Number(n)) => format!("type number ({})", json::number(n)),
-        Some(Value::String(s)) => format!("type string ('{s}')"),
-        Some(Value::Array(_)) => "an instance of Array".to_owned(),
-        Some(Value::Object(_)) => "an instance of Object".to_owned(),
-    }
-}
-
-/// `value.key` for a definition or item name, where a name every object
-/// inherits finds that member. Only its `length` can be told apart here: it is
-/// no string, list or definition.
-pub(crate) fn member<'a>(value: Option<&'a Value>, key: &str) -> Result<Option<Cow<'a, Value>>> {
-    Ok(read(value, key)?.or_else(|| {
-        let length = inherited(key)?;
-        let mut found = Map::new();
-        if let Some(length) = length {
-            found.insert("length".to_owned(), Value::from(length));
-        }
-        Some(Cow::Owned(Value::Object(found)))
-    }))
-}
-
 /// `Object.entries(value)`.
 pub(crate) fn entries(value: Option<&Value>) -> Result<Map<String, Value>> {
     if nullish(value) {
         return Err(thrown(
-            "Cannot convert undefined or null to object".to_owned(),
+            "the run file holds no object where one is needed".to_owned(),
         ));
     }
     Ok(spread(value))

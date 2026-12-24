@@ -147,15 +147,6 @@ fn receive(running: &mut Running) -> Result<Value> {
     }
 }
 
-/// What the JavaScript library that the TypeScript runner parses with says
-/// about `text` (`kind` is `yaml` or `json`). `None` when it cannot be asked,
-/// or finds nothing wrong.
-pub(crate) fn explain(kind: &str, text: &str) -> Option<String> {
-    let asked = json!({ "kind": kind, "text": json::shield(text) });
-    let said = NodeHost::default().call("explain", asked).ok()?;
-    said.as_str().map(str::to_owned)
-}
-
 /// A node process started on first use.
 #[derive(Default)]
 pub struct NodeHost {

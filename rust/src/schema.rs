@@ -8,9 +8,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::json;
-use crate::jsv;
 
-const PROTO: &str = "__proto__";
 const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const RULE: &str = r"/^(all_required|min_count:\d+|custom_invariant:.+)$/";
 
@@ -576,8 +574,7 @@ fn refine_definition(issues: &mut Issues, def: &Map<String, Value>) {
     }
     for (id, interview) in table("interviews") {
         let name = text(interview.get("itemType")).unwrap_or_default();
-        // `in` also finds what every JavaScript object inherits.
-        if !declares(&name) && jsv::inherited(&name).is_none() {
+        if !declares(&name) {
             let path = vec![
                 Step::Key("interviews"),
                 Step::Key(id),
@@ -662,33 +659,6 @@ fn definition(issues: &mut Issues, value: &Value) {
         },
         refine_definition,
     );
-}
-
-/// Removes the `__proto__` entry of every record of a definition, as `zod`
-/// leaves it out of what it parses: it is neither checked, run nor hashed.
-#[implements("FR-014-AC-1")]
-pub(crate) fn drop_proto_entries(value: &mut Value) {
-    let drop = |record: Option<&mut Value>| {
-        if let Some(Value::Object(map)) = record {
-            map.shift_remove(PROTO);
-        }
-    };
-    for name in [
-        "itemSchemas",
-        "linkSchemas",
-        "artifactTemplates",
-        "interviews",
-        "recipes",
-    ] {
-        drop(value.get_mut(name));
-    }
-    let recipes = value.get_mut("recipes").and_then(Value::as_object_mut);
-    for (_, recipe) in recipes.into_iter().flatten() {
-        let steps = recipe.get_mut("steps").and_then(Value::as_array_mut);
-        for step in steps.into_iter().flatten() {
-            drop(step.get_mut("answers"));
-        }
-    }
 }
 
 /// The message of the TypeScript runner's error for an invalid definition.

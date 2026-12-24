@@ -8,14 +8,7 @@ use std::path::Path;
 use ix_trace_rs::implements;
 
 /// The `<process.platform>-<process.arch>` directories a release carries.
-const PLATFORMS: [&str; 6] = [
-    "linux-x64",
-    "linux-arm64",
-    "darwin-x64",
-    "darwin-arm64",
-    "win32-x64",
-    "win32-arm64",
-];
+const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
 
 fn bytes<const N: usize>(file: &mut File, at: u64) -> Option<[u8; N]> {
     let mut found = [0; N];
@@ -39,13 +32,7 @@ fn runs_on(path: &Path, platform: &str) -> Option<bool> {
             bytes(&mut file, 0)? == [0xCF, 0xFA, 0xED, 0xFE]
                 && u32::from_le_bytes(bytes(&mut file, 4)?) == cpu
         }
-        _ => {
-            let machine: u16 = if arm { 0xAA64 } else { 0x8664 };
-            let header = u64::from(u32::from_le_bytes(bytes(&mut file, 0x3C)?));
-            bytes(&mut file, 0)? == *b"MZ"
-                && bytes(&mut file, header)? == *b"PE\0\0"
-                && u16::from_le_bytes(bytes(&mut file, header + 4)?) == machine
-        }
+        _ => false,
     })
 }
 
@@ -55,12 +42,7 @@ pub(crate) fn missing(directory: &Path) -> Vec<&'static str> {
     PLATFORMS
         .into_iter()
         .filter(|platform| {
-            let name = if platform.starts_with("win32") {
-                "ix-flow.exe"
-            } else {
-                "ix-flow"
-            };
-            runs_on(&directory.join(platform).join(name), platform) != Some(true)
+            runs_on(&directory.join(platform).join("ix-flow"), platform) != Some(true)
         })
         .collect()
 }

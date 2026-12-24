@@ -405,7 +405,7 @@ pub(crate) fn run(command: &str, argument: Option<&std::ffi::OsStr>, cwd: &Path)
                 Ok(())
             } else {
                 Err(CoreError::command_failed(format!(
-                    "no ix-flow binary for {}; a release carries all six",
+                    "no ix-flow binary for {}; a release carries all four",
                     missing.join(", ")
                 )))
             }

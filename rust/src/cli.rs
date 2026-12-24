@@ -10,9 +10,7 @@ use serde_json::Value;
 
 use crate::definition::GateMode;
 use crate::envelope::{Data, Envelope};
-use crate::error::node_message;
 use crate::instance::TargetRef;
-use crate::js::explain;
 use crate::json;
 use crate::jsv;
 use crate::runner::{AckInput, CreateInput, Runner};
@@ -112,7 +110,6 @@ fn parse(argv: Vec<OsString>) -> Result<Args, CliError> {
         .into_iter()
         .map(|a| {
             a.into_string()
-                .map(|a| json::shield(&a).into_owned())
                 .map_err(|_| usage("arguments must be valid UTF-8"))
         })
         .collect::<Result<Vec<_>, _>>()?
@@ -192,16 +189,11 @@ fn json_flag(args: &Args, key: &str, command: &str) -> Result<Value, CliError> {
     let label = format!("{command} --{key}");
     let text = match (args.value(key), args.value(&format!("{key}-file"))) {
         (Some(inline), _) => inline.to_owned(),
-        (None, Some(path)) => std::fs::read_to_string(path).map_err(|e| {
-            let why = node_message(&e, "open", std::path::Path::new(path));
-            usage(format!("{label}-file could not be read: {why}"))
-        })?,
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map_err(|e| usage(format!("{label}-file could not be read: {path}: {e}")))?,
         (None, None) => return Err(usage(format!("{command} requires --{key} or --{key}-file"))),
     };
-    json::parse_input(&text).map_err(|e| {
-        let why = explain("json", &text).unwrap_or_else(|| e.to_string());
-        usage(format!("{label} is not valid JSON: {why}"))
-    })
+    json::parse_input(&text).map_err(|e| usage(format!("{label} is not valid JSON: {e}")))
 }
 
 /// Exactly `N` positionals after the command.
@@ -255,7 +247,7 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
                 .map_or(("workflow_error", "workflow command failed"), |e| {
                     (e.code, e.message.as_str())
                 });
-            say!(io.err, "{name}: {}", json::reveal(message));
+            say!(io.err, "{name}: {message}");
             return Ok(code);
         }
     };
@@ -307,7 +299,7 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
                 "follow-up ({}.{}): {}",
                 followup.interview_id,
                 followup.question_key,
-                json::reveal(&followup.prompt)
+                followup.prompt
             );
         }
     }

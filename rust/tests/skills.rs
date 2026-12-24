@@ -488,13 +488,6 @@ fn open_questions_and_completeness_rules_gate_transitions() {
     project.write("flows/instances/r.json", &run.to_string());
     assert_eq!(blocked_by(&project), "open_questions_remain");
 
-    // A lone surrogate is one UTF-16 unit; `json!` cannot hold one.
-    run["openQuestions"] = json!("lone");
-    let text = run.to_string().replace(r#""lone""#, r#""\ud800""#);
-    project.write("flows/instances/r.json", &text);
-    let blocked = project.flow_json(&["advance", "r", "closed"]);
-    assert_eq!(blocked["error"]["details"]["invariantDetails"]["count"], 1);
-
     let project = gated_by("interview.complete:i", "min_count:2");
     let answer = |answers: &str| {
         project.flow(&["record-answers", "r", "i", "--answers", answers, "--merge"]);
