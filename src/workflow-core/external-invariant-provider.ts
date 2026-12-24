@@ -155,15 +155,22 @@ class ProcessInvariantProvider implements InvariantBatchProvider {
       evaluated_at: context.evaluatedAt,
     });
 
-    const execution = spawn.sync(command, this.declaration.args, {
-      cwd: this.skillRoot,
-      input: `${request}\n`,
-      shell: false,
-      timeout: PROVIDER_TIMEOUT_MS,
-      maxBuffer: PROVIDER_MAX_BUFFER_BYTES,
-      encoding: "utf8",
-      windowsHide: true,
-    });
+    let execution;
+    try {
+      execution = spawn.sync(command, this.declaration.args, {
+        cwd: this.skillRoot,
+        input: `${request}\n`,
+        shell: false,
+        timeout: PROVIDER_TIMEOUT_MS,
+        maxBuffer: PROVIDER_MAX_BUFFER_BYTES,
+        encoding: "utf8",
+        windowsHide: true,
+      });
+    } catch {
+      // cross-spawn throws, rather than reporting an error, for a command or
+      // argument it cannot pass through cmd.exe, such as one with a line break.
+      throw spawnFailed(command);
+    }
 
     if (execution.error) {
       const code = (execution.error as NodeJS.ErrnoException).code;
@@ -181,11 +188,7 @@ class ProcessInvariantProvider implements InvariantBatchProvider {
           command,
         );
       }
-      throw providerError(
-        "invariant_provider_spawn_failed",
-        "External invariant provider could not be started.",
-        command,
-      );
+      throw spawnFailed(command);
     }
 
     if (execution.signal !== null) {
@@ -287,6 +290,14 @@ function resolveCommand(skillRoot: string, command: string): string {
     return resolve(skillRoot, command);
   }
   return command;
+}
+
+function spawnFailed(command: string): WorkflowCoreError {
+  return providerError(
+    "invariant_provider_spawn_failed",
+    "External invariant provider could not be started.",
+    command,
+  );
 }
 
 function providerError(
