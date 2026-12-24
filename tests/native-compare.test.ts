@@ -180,7 +180,7 @@ test("unreadable input is refused in the released words", () => {
 }, 60_000);
 
 test("a state directory that cannot be written is reported in the released words", () => {
-  trace("FR-023-AC-8");
+  trace("FR-011-AC-4");
   const plain = (at: string) => skill(at, DEFINITION);
   const file = (at: string) => {
     plain(at);
@@ -206,6 +206,7 @@ test("a state directory that cannot be written is reported in the released words
   ] as const) {
     const { old, native } = both(files, [...args]);
     expect(stable(native.out)).toBe(stable(old.out));
+    expect(native.status, native.out).toBe(1);
   }
 }, 60_000);
 
@@ -452,8 +453,12 @@ test("the ./host runner answers every method as the released one does", async ()
     TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
   );
   const native = await run(WorkflowCommandRunner);
-  native.results.forEach((result: unknown, index: number) => {
-    expect(result, `call ${index}`).toEqual(old.results[index]);
+  // Each runner names its own version: a release bumps this package's.
+  native.results.forEach((result: { cli_version?: string }, index: number) => {
+    const { cli_version, ...answer } = result;
+    const { cli_version: released, ...expected } = old.results[index];
+    expect(answer, `call ${index}`).toEqual(expected);
+    expect(cli_version, `call ${index}`).toBe(released && packageVersion());
   });
   expect(native.file).toEqual(old.file);
 }, 120_000);

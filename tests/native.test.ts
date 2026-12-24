@@ -4,6 +4,7 @@ import {
   accessSync,
   constants,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -142,7 +143,10 @@ test("the installed package runs its binary with scripts disabled", () => {
   const name = process.platform === "win32" ? "ix-flow.exe" : "ix-flow";
   const native = join(staging, "dist", "native", platform);
   mkdirSync(native, { recursive: true });
-  cpSync(process.env.IX_FLOW_BINARY!, join(native, name));
+  // A release build has already put the binary it publishes in `dist`.
+  if (!existsSync(join(native, name))) {
+    cpSync(process.env.IX_FLOW_BINARY!, join(native, name));
+  }
   const tarball = execFileSync(
     "npm",
     ["pack", "--ignore-scripts", "--silent"],
