@@ -137,7 +137,7 @@ fn a_run_that_cannot_be_read_stays_listed() {
     assert_eq!(listed, ["deep", "new", "surrogate"]);
 }
 
-#[trace("FR-012-AC-1", "FR-023-AC-5")]
+#[trace("FR-012-AC-1")]
 #[test]
 fn a_run_file_holding_another_id_is_refused() {
     let project = copy_of("");

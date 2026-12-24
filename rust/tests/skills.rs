@@ -521,3 +521,54 @@ fn arguments_can_come_from_files() {
     assert_eq!(run["items"]["t"][0]["v"], 2);
     assert_eq!(run["links"][0]["to"], "b");
 }
+
+fn created_from(definition: &str) -> (Project, Value) {
+    let project = Project::new();
+    project.skill(definition);
+    let result = create(&project);
+    (project, result)
+}
+
+fn hash_of(definition: &str) -> Value {
+    let (project, result) = created_from(definition);
+    assert_eq!(result["ok"], true, "{definition}: {result}");
+    project.run_file("r")["defHash"].clone()
+}
+
+#[trace("FR-023-AC-1")]
+#[test]
+fn a_byte_order_mark_and_the_bare_tag_load_as_typescript_loads_them() {
+    for definition in [PLAIN.to_owned(), format!("# c{PLAIN}")] {
+        assert_eq!(hash_of(&format!("\u{feff}{definition}")), hash_of(PLAIN));
+    }
+    let tagged = format!("{PLAIN}itemSchemas: {{ t: {{ a: ! 010, b: ! [010] }} }}\n");
+    let spelled = format!("{PLAIN}itemSchemas: {{ t: {{ a: \"010\", b: [10] }} }}\n");
+    assert_eq!(hash_of(&tagged), hash_of(&spelled));
+}
+
+#[trace("FR-023-AC-1")]
+#[test]
+fn aliases_are_limited_as_the_typescript_library_limits_them() {
+    let aliases = |name: &str, count: usize| vec![format!("*{name}"); count].join(", ");
+    let flat = |count| format!("a: &x 1, b: [{}]", aliases("x", count));
+    let nested = |inner, outer| {
+        format!(
+            "a: &x 1, b: &y [{}], c: [{}]",
+            aliases("x", inner),
+            aliases("y", outer)
+        )
+    };
+    for (schema, ok) in [
+        (flat(99), true),
+        (flat(100), false),
+        (nested(9, 9), true),
+        (nested(9, 10), false),
+    ] {
+        let definition = format!("{PLAIN}itemSchemas: {{ t: {{ {schema} }} }}\n");
+        let (_project, result) = created_from(&definition);
+        assert_eq!(result["ok"], ok, "{schema}: {result}");
+        if !ok {
+            assert_eq!(result["error"]["code"], "definition_yaml_parse_failed");
+        }
+    }
+}

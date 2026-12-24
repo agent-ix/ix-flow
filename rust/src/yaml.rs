@@ -14,6 +14,9 @@ use crate::json::{self, MAX_DEPTH};
 /// Most values one document may expand to, so aliases cannot multiply.
 const MAX_NODES: usize = 100_000;
 
+/// Most `uses * weight` of one anchor, the limit the TypeScript library sets.
+const MAX_ALIAS_COUNT: usize = 100;
+
 type Parsed<T> = std::result::Result<T, String>;
 
 fn pattern(source: &str) -> Regex {
@@ -72,17 +75,47 @@ fn resolve(text: String) -> Parsed<Value> {
     )
 }
 
+/// Whether a scalar is tagged to stay text. The bare `!` tag keeps a scalar
+/// as text and says nothing about a collection.
 fn core_tag(tag: Option<&Tag>, kind: &str) -> Parsed<bool> {
     match tag {
         None => Ok(false),
+        Some(tag) if tag.handle.is_empty() && tag.suffix == "!" => Ok(true),
         Some(tag) if tag.handle == "tag:yaml.org,2002:" && tag.suffix == kind => Ok(true),
         Some(_) => Err("YAML tags are not supported".to_owned()),
     }
 }
 
+/// What a node contributes to the alias count of an anchor holding it.
+#[derive(Clone, Default)]
+struct Holds {
+    scalar: bool,
+    aliases: Vec<usize>,
+}
+
+impl Holds {
+    fn add(&mut self, other: Holds) {
+        self.scalar |= other.scalar;
+        for id in other.aliases {
+            if !self.aliases.contains(&id) {
+                self.aliases.push(id);
+            }
+        }
+    }
+}
+
+struct Anchor {
+    value: Value,
+    size: usize,
+    holds: Holds,
+    uses: usize,
+    /// Fixed at the first alias, as the TypeScript library fixes it.
+    weight: Option<usize>,
+}
+
 struct Builder<'a> {
     parser: Parser<std::str::Chars<'a>>,
-    anchors: HashMap<usize, (Value, usize)>,
+    anchors: HashMap<usize, Anchor>,
     nodes: usize,
 }
 
@@ -102,12 +135,39 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn node(&mut self, event: Event, depth: usize) -> Parsed<Value> {
+    fn weight(&self, holds: &Holds) -> usize {
+        holds
+            .aliases
+            .iter()
+            .filter_map(|id| self.anchors.get(id))
+            .map(|a| a.uses.saturating_mul(a.weight.unwrap_or(0)))
+            .fold(usize::from(holds.scalar), usize::max)
+    }
+
+    fn alias(&mut self, id: usize) -> Parsed<Value> {
+        let anchor = self
+            .anchors
+            .get(&id)
+            .ok_or("alias refers to its own anchor")?;
+        let weight = anchor.weight.unwrap_or_else(|| self.weight(&anchor.holds));
+        let anchor = self.anchors.get_mut(&id).ok_or("unknown alias")?;
+        anchor.weight = Some(weight);
+        anchor.uses += 1;
+        if anchor.uses.saturating_mul(weight) > MAX_ALIAS_COUNT {
+            return Err("excessive alias count".to_owned());
+        }
+        let (value, size) = (anchor.value.clone(), anchor.size);
+        self.count(size)?;
+        Ok(value)
+    }
+
+    fn node(&mut self, event: Event, depth: usize) -> Parsed<(Value, Holds)> {
         if depth > MAX_DEPTH {
             return Err("nested too deeply".to_owned());
         }
         let before = self.nodes;
         self.count(1)?;
+        let mut holds = Holds::default();
         let (value, anchor) = match event {
             Event::Scalar(text, style, anchor, tag) => {
                 let text_only = core_tag(tag.as_ref(), "str")?;
@@ -116,6 +176,7 @@ impl Builder<'_> {
                 } else {
                     resolve(text)?
                 };
+                holds.scalar = true;
                 (value, anchor)
             }
             Event::SequenceStart(anchor, tag) => {
@@ -124,7 +185,11 @@ impl Builder<'_> {
                 loop {
                     match self.next()? {
                         Event::SequenceEnd => break,
-                        event => items.push(self.node(event, depth + 1)?),
+                        event => {
+                            let (item, held) = self.node(event, depth + 1)?;
+                            holds.add(held);
+                            items.push(item);
+                        }
                     }
                 }
                 (Value::Array(items), anchor)
@@ -135,10 +200,15 @@ impl Builder<'_> {
                 loop {
                     let key = match self.next()? {
                         Event::MappingEnd => break,
-                        event => key(self.node(event, depth + 1)?)?,
+                        event => {
+                            let (node, held) = self.node(event, depth + 1)?;
+                            holds.add(held);
+                            key(node)?
+                        }
                     };
                     let event = self.next()?;
-                    let value = self.node(event, depth + 1)?;
+                    let (value, held) = self.node(event, depth + 1)?;
+                    holds.add(held);
                     if map.insert(key, value).is_some() {
                         return Err("duplicate mapping key".to_owned());
                     }
@@ -146,22 +216,26 @@ impl Builder<'_> {
                 (Value::Object(map), anchor)
             }
             Event::Alias(id) => {
-                let (value, size) = self
-                    .anchors
-                    .get(&id)
-                    .cloned()
-                    .ok_or("alias refers to its own anchor")?;
-                self.count(size)?;
-                return Ok(value);
+                let value = self.alias(id)?;
+                holds.aliases.push(id);
+                return Ok((value, holds));
             }
             _ => return Err("unexpected YAML event".to_owned()),
         };
         // Anchor 0 means none.
         if anchor > 0 {
-            self.anchors
-                .insert(anchor, (value.clone(), self.nodes - before));
+            self.anchors.insert(
+                anchor,
+                Anchor {
+                    value: value.clone(),
+                    size: self.nodes - before,
+                    holds: holds.clone(),
+                    uses: 1,
+                    weight: None,
+                },
+            );
         }
-        Ok(value)
+        Ok((value, holds))
     }
 }
 
@@ -183,6 +257,7 @@ fn key(value: Value) -> Parsed<String> {
 /// Reads at most one document; an empty stream is null.
 #[implements("FR-023-AC-1")]
 pub(crate) fn parse(text: &str) -> Parsed<Value> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut builder = Builder {
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
@@ -198,7 +273,7 @@ pub(crate) fn parse(text: &str) -> Parsed<Value> {
                     return Err("source contains multiple documents".to_owned());
                 }
                 let event = builder.next()?;
-                document = Some(builder.node(event, 0)?);
+                document = Some(builder.node(event, 0)?.0);
             }
             _ => return Err("unexpected YAML event".to_owned()),
         }

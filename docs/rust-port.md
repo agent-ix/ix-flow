@@ -112,14 +112,23 @@ Input the frozen source accepted by accident and the native runner refuses:
   `constructor`;
 - `custom_invariant:interview.complete` (unbounded recursion);
 - in `SKILL.md` and `def.yaml`: YAML tags other than `!!str`, `!!seq` and
-  `!!map`, two keys that spell the same JavaScript key, `.inf`, `.nan`, or a
-  document that expands past 100000 values;
+  `!!map` (the bare `!` is read as TypeScript reads it), two keys that spell
+  the same JavaScript key, `.inf`, `.nan`, or a document that expands past
+  100000 values;
 - an array where a definition, provider declaration, provider result or run
   file needs an object;
 - a run file whose stored `id` is not its file name (`instance_id_invalid`);
   the old runner wrote the change into the run the `id` named;
 - artifact targets or sources that leave their root through a symlink, and
   templates that are not UTF-8.
+
+YAML that the TypeScript runner loads and the native runner refuses. A run
+TypeScript created from such a skill cannot be advanced natively:
+
+- a tab straight after the colon of a key;
+- a surrogate pair written as two `\u` escapes in a quoted string;
+- a sequence or mapping used as a key;
+- nesting deeper than 64 levels.
 
 Not replaced:
 
