@@ -408,3 +408,18 @@ fn the_date_and_binary_marker_keys_are_refused() {
         );
     }
 }
+
+#[trace("FR-023-AC-4")]
+#[test]
+fn a_host_commit_holding_a_marker_key_is_refused() {
+    for key in ['\u{10e001}', '\u{10e002}'] {
+        let project = Project::new();
+        let instance = json!({ "id": "r", "x": [{ key.to_string(): "kept?" }] });
+        let request = json!({ "operation": "create", "stateDir": "flows", "instance": instance });
+        let output = program(&project, &["__commit"], Some(&request.to_string()));
+        assert_ne!(output.status.code(), Some(0));
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("is not allowed"), "{said}");
+        assert!(!project.root().join("flows/instances/r.json").exists());
+    }
+}

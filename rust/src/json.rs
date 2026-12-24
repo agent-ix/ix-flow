@@ -49,7 +49,30 @@ fn too_deep(text: &str) -> bool {
     false
 }
 
+/// Refuses a marker key anywhere in `value`. Written documents never hold one:
+/// [`compact`] and [`pretty`] write what a marker stands for, so one that is
+/// read came from outside.
+fn refuse_markers(value: &Value) -> Result<(), serde_json::Error> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(map) => {
+                if let Some(key) = map.keys().find(|k| matches!(k.as_str(), DATE | BYTES)) {
+                    return Err(serde_json::Error::custom(format!(
+                        "the key '{key}' is not allowed"
+                    )));
+                }
+                pending.extend(map.values());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Parses a stored or received document.
+#[implements("FR-023-AC-4")]
 pub(crate) fn parse_stored(text: &str) -> Result<Value, serde_json::Error> {
     if too_deep(text) {
         return Err(serde_json::Error::custom("JSON is nested too deeply"));
@@ -58,6 +81,7 @@ pub(crate) fn parse_stored(text: &str) -> Result<Value, serde_json::Error> {
     de.disable_recursion_limit();
     let value = Value::deserialize(&mut de)?;
     de.end()?;
+    refuse_markers(&value)?;
     Ok(value)
 }
 
