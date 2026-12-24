@@ -7,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -133,7 +132,7 @@ test("of two writers at one version exactly one wins", async () => {
   expect((await store.get("r")).stateVersion).toBe(state.stateVersion + 1);
 });
 
-test("the packed package keeps the binary executable", () => {
+test("the installed package runs its binary with scripts disabled", () => {
   trace("FR-023-AC-13");
   const staging = directory();
   for (const entry of ["package.json", "bin", "dist"]) {
@@ -154,15 +153,26 @@ test("the packed package keeps the binary executable", () => {
     },
   ).trim();
 
+  // Installed as a user's npm installs it, with no script of any package run.
   const installed = directory();
-  execFileSync("tar", ["-xzf", join(staging, tarball), "-C", installed]);
-  const pkg = join(installed, "package");
-  accessSync(join(pkg, "dist", "native", platform, name), constants.X_OK);
-  symlinkSync(
-    join(root, "node_modules"),
-    join(pkg, "node_modules"),
-    "junction",
+  writeFileSync(join(installed, "package.json"), '{"private":true}');
+  // The dependencies are public, so no user credentials or registry apply.
+  writeFileSync(join(installed, "npmrc"), "");
+  execFileSync(
+    "npm",
+    [
+      "install",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      "--userconfig=npmrc",
+      "--registry=https://registry.npmjs.org/",
+      join(staging, tarball),
+    ],
+    { cwd: installed, shell: process.platform === "win32" },
   );
+  const pkg = join(installed, "node_modules", "@agent-ix", "ix-flow");
+  accessSync(join(pkg, "dist", "native", platform, name), constants.X_OK);
   const env = { ...process.env, IX_FLOW_BINARY: "" };
   const version = execFileSync(
     process.execPath,
@@ -172,7 +182,7 @@ test("the packed package keeps the binary executable", () => {
   expect(version.trim()).toMatch(/^\d+\.\d+\.\d+/);
   writeFileSync(
     join(installed, "host.mjs"),
-    `import { WorkflowCommandRunner } from "./package/dist/host.js";
+    `import { WorkflowCommandRunner } from "@agent-ix/ix-flow/host";
 const result = await new WorkflowCommandRunner({ cwd: ${JSON.stringify(installed)}, plugins: [] }).status("none");
 process.stdout.write(result.error.code);
 `,
@@ -182,4 +192,4 @@ process.stdout.write(result.error.code);
     env,
   });
   expect(code).toBe("instance_not_found");
-});
+}, 180_000);
