@@ -86,40 +86,59 @@ pub(crate) fn built_in(name: &str) -> Option<&'static str> {
         .find(|known| *known == name)
 }
 
+/// What the built-in conditions read, so a host need not decode more.
+pub(crate) struct Facts<'a> {
+    pub(crate) links: &'a [Value],
+    pub(crate) open_questions: usize,
+    /// The interview `arg` names.
+    pub(crate) interview: Option<&'a Interview>,
+    pub(crate) items: &'a IndexMap<String, Vec<Value>>,
+    pub(crate) arg: &'a str,
+}
+
+impl<'a> Facts<'a> {
+    pub(crate) fn of(context: &Context<'a>) -> Self {
+        Self {
+            links: &context.instance.links,
+            open_questions: context.instance.open_questions.len(),
+            interview: context
+                .definition
+                .interviews
+                .as_ref()
+                .and_then(|all| all.get(context.arg)),
+            items: &context.instance.items,
+            arg: context.arg,
+        }
+    }
+}
+
 /// Runs the built-in condition `name`.
 #[implements("FR-015-AC-1", "FR-015-AC-3")]
-pub(crate) fn run_built_in(name: &str, context: &Context<'_>) -> Built {
+pub(crate) fn run_built_in(name: &str, facts: &Facts<'_>) -> Built {
     match name {
-        "acyclic" if context.instance.links.iter().any(Value::is_null) => {
-            Built::Broken("a link is null")
-        }
-        "acyclic" => Built::Verdict(acyclic(context.instance)),
-        "no_open_questions" => Built::Verdict(no_open_questions(context.instance)),
-        _ => interview_complete(context),
+        "acyclic" if facts.links.iter().any(Value::is_null) => Built::Broken("a link is null"),
+        "acyclic" => Built::Verdict(acyclic(facts.links)),
+        "no_open_questions" => Built::Verdict(no_open_questions(facts.open_questions)),
+        _ => interview_complete(facts),
     }
 }
 
 #[implements("FR-007-AC-2", "FR-015-AC-4")]
-fn interview_complete(context: &Context<'_>) -> Built {
-    let arg = context.arg;
+fn interview_complete(facts: &Facts<'_>) -> Built {
+    let arg = facts.arg;
     if arg.is_empty() {
         return Built::Verdict(Err(Failure::new(
             "invariant_interview_unknown",
             json!({ "reason": "argument required: interview.complete:<interviewId>" }),
         )));
     }
-    let Some(interview) = context
-        .definition
-        .interviews
-        .as_ref()
-        .and_then(|all| all.get(arg))
-    else {
+    let Some(interview) = facts.interview else {
         return Built::Verdict(Err(Failure::new(
             "invariant_interview_unknown",
             json!({ "interviewId": arg }),
         )));
     };
-    let Some(answers) = answers_of(context.instance, &interview.item_type, arg) else {
+    let Some(answers) = answers_of(facts.items, &interview.item_type, arg) else {
         return Built::Verdict(Err(Failure::new(
             "invariant_interview_no_answers",
             json!({ "interviewId": arg, "itemType": interview.item_type }),
@@ -147,8 +166,8 @@ fn interview_complete(context: &Context<'_>) -> Built {
     )
 }
 
-fn no_open_questions(instance: &Instance) -> Verdict {
-    match instance.open_questions.len() {
+fn no_open_questions(count: usize) -> Verdict {
+    match count {
         0 => Ok(()),
         count => Err(Failure::new(
             "open_questions_remain",
@@ -159,9 +178,9 @@ fn no_open_questions(instance: &Instance) -> Verdict {
 
 /// Iterative depth-first search, so a long chain of links cannot overflow.
 #[implements("FR-015-AC-1")]
-fn acyclic(instance: &Instance) -> Verdict {
+fn acyclic(links: &[Value]) -> Verdict {
     let mut adjacency: IndexMap<&str, Vec<&str>> = IndexMap::new();
-    for link in &instance.links {
+    for link in links {
         let end = |first: &str, second: &str| {
             link.get(first)
                 .filter(|v| !v.is_null())
@@ -205,12 +224,11 @@ fn acyclic(instance: &Instance) -> Verdict {
 }
 
 fn answers_of(
-    instance: &Instance,
+    items: &IndexMap<String, Vec<Value>>,
     item_type: &str,
     interview_id: &str,
 ) -> Option<Map<String, Value>> {
-    let item = instance
-        .items
+    let item = items
         .get(item_type)?
         .iter()
         .find(|item| item.get("interviewId").and_then(Value::as_str) == Some(interview_id))?;
@@ -382,7 +400,7 @@ pub fn follow_ups(definition: &Definition, instance: &Instance) -> Vec<FollowUp>
         let Some(interview) = interviews.get(id) else {
             continue;
         };
-        let Some(answers) = answers_of(instance, &interview.item_type, id) else {
+        let Some(answers) = answers_of(&instance.items, &interview.item_type, id) else {
             continue;
         };
         for question in &interview.questions {

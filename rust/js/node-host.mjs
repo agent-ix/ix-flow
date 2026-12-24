@@ -1,7 +1,8 @@
 // The node process the native runner asks about one command's skill modules.
 // Replies are marked with a nonce read before any module is imported; every
 // other byte on stdout is the module's own output.
-const { readSync, writeSync } = await import("node:fs");
+const { writeSync } = await import("node:fs");
+const { readFile } = await import("node:fs/promises");
 
 function write(text) {
   const bytes = Buffer.from(text);
@@ -15,33 +16,45 @@ function write(text) {
   }
 }
 
-let buffered = Buffer.alloc(0);
-function line() {
-  for (;;) {
-    const end = buffered.indexOf(10);
-    if (end >= 0) {
-      const text = buffered.toString("utf8", 0, end);
-      buffered = buffered.subarray(end + 1);
-      return text;
-    }
-    const chunk = Buffer.alloc(65536);
-    let read = 0;
-    try {
-      read = readSync(0, chunk, 0, chunk.length, null);
-    } catch (err) {
-      if (err.code === "EAGAIN") {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-        continue;
-      }
-      if (err.code !== "EOF") throw err;
-    }
-    if (!read) return null;
-    buffered = Buffer.concat([buffered, chunk.subarray(0, read)]);
+// Read asynchronously, so a module's own callbacks run while this waits. Lines
+// end at a newline only: U+2028 and U+2029 are ordinary text in JSON.
+async function* lines() {
+  let held = "";
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    const parts = (held + chunk).split("\n");
+    held = parts.pop();
+    yield* parts;
   }
 }
 
-const { nonce, binary } = JSON.parse(line());
-// Synchronous, so output is not lost while this process blocks on stdin.
+const input = lines();
+const line = async () => (await input.next()).value ?? null;
+
+/** Lets what a module started while loading finish before it is asked. */
+async function settle(path) {
+  await readFile(path);
+  await new Promise((done) => setImmediate(done));
+  await new Promise((done) => setTimeout(done, 0));
+}
+
+/** What the TypeScript runner's parser says about `text`, or null. */
+async function explain({ kind, text }) {
+  let parse = JSON.parse;
+  if (kind === "yaml") {
+    const yaml = await import(process.env.IX_FLOW_YAML ?? "yaml");
+    parse = yaml.parse ?? yaml.default.parse;
+  }
+  try {
+    parse(text);
+    return null;
+  } catch (err) {
+    return String(err.message);
+  }
+}
+
+const { nonce, binary } = JSON.parse(await line());
+// Synchronous, so output is not lost when this process exits.
 process.stdout.write = (chunk) => {
   write(chunk);
   return true;
@@ -49,7 +62,7 @@ process.stdout.write = (chunk) => {
 
 const modules = [];
 const paths = new Map();
-for (let text = line(); text !== null; text = line()) {
+for (let text = await line(); text !== null; text = await line()) {
   const request = JSON.parse(text);
   let reply;
   try {
@@ -59,8 +72,11 @@ for (let text = line(); text !== null; text = line()) {
         module = modules.length;
         modules.push(await loadModule(request.path));
         paths.set(request.path, module);
+        await settle(request.path);
       }
       reply = { ok: { module, names: Object.keys(modules[module]) } };
+    } else if (request.method === "explain") {
+      reply = { ok: await explain(request) };
     } else {
       const invariants = compose(binary, modules[request.module], {});
       reply = { ok: evaluate(invariants, request) };

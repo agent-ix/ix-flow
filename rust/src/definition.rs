@@ -1,7 +1,5 @@
 //! The `def.yaml` workflow definition.
 
-use std::collections::HashSet;
-
 use indexmap::IndexMap;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -9,6 +7,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::event::sha256_hex;
 use crate::json;
+use crate::schema;
 
 /// How a transition is gated.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,12 +229,8 @@ pub enum RecipeStep {
         #[serde(rename = "type")]
         item_type: String,
         /// The item.
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        item: Option<Value>,
+        #[serde(default)]
+        item: Value,
     },
     /// `update-item`
     UpdateItem {
@@ -246,22 +241,14 @@ pub enum RecipeStep {
         #[serde(rename = "itemId")]
         item_id: String,
         /// Fields to overwrite.
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        patch: Option<Value>,
+        #[serde(default)]
+        patch: Value,
     },
     /// `link-items`
     LinkItems {
         /// The link.
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        link: Option<Value>,
+        #[serde(default)]
+        link: Value,
     },
     /// `record-answers`
     RecordAnswers {
@@ -382,159 +369,20 @@ pub struct Pinned {
     pub def: Definition,
     /// SHA-256 of its canonical JSON.
     pub content_hash: String,
+    /// The definition as a host gave it, which its evaluators are shown.
+    pub source: Option<Value>,
 }
 
 /// Validates a definition and pins its content hash.
 #[implements("FR-014-AC-1", "FR-014-AC-4")]
 pub fn parse_definition(value: Value) -> Result<Pinned, String> {
+    schema::check(&value)?;
     let def: Definition = json::typed(value)?;
-    validate(&def)?;
     let hashable = serde_json::to_value(&def).map_err(|e| e.to_string())?;
     let content_hash = sha256_hex(json::canonical(&hashable).as_bytes());
-    Ok(Pinned { def, content_hash })
-}
-
-fn non_empty(value: &str, what: &str) -> Result<(), String> {
-    if value.is_empty() {
-        return Err(format!("{what} must not be empty"));
-    }
-    Ok(())
-}
-
-fn safe_relative(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\0')
-        && !path.split('/').any(|segment| segment == "..")
-}
-
-fn completeness_rule_valid(rule: &str) -> bool {
-    rule == "all_required"
-        || rule
-            .strip_prefix("min_count:")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        || rule
-            .strip_prefix("custom_invariant:")
-            .is_some_and(|n| !n.is_empty() && !n.contains(['\n', '\r']))
-}
-
-#[implements("FR-014-AC-2", "FR-014-AC-3", "FR-014-AC-5")]
-fn validate(def: &Definition) -> Result<(), String> {
-    non_empty(&def.name, "name")?;
-    non_empty(&def.version, "version")?;
-    non_empty(&def.initial_phase, "initialPhase")?;
-    if def.phases.is_empty() {
-        return Err("phases must not be empty".to_owned());
-    }
-    let mut phases = HashSet::new();
-    for phase in &def.phases {
-        non_empty(&phase.name, "phase.name")?;
-        phases.insert(phase.name.as_str());
-    }
-    if !phases.contains(def.initial_phase.as_str()) {
-        return Err("initialPhase must reference a declared phase".to_owned());
-    }
-    for transition in &def.transitions {
-        if !phases.contains(transition.from.as_str()) {
-            return Err("transition.from must reference a declared phase".to_owned());
-        }
-        if !phases.contains(transition.to.as_str()) {
-            return Err("transition.to must reference a declared phase".to_owned());
-        }
-        for invariant in &transition.invariants {
-            non_empty(invariant, "invariant")?;
-        }
-    }
-    let mut owned = HashSet::new();
-    for item_type in def.system_owned_item_types.iter().flatten() {
-        non_empty(item_type, "systemOwnedItemTypes entry")?;
-        if !owned.insert(item_type) {
-            return Err("system_owned_item_type_duplicate".to_owned());
-        }
-        if !def.item_schemas.contains_key(item_type) {
-            return Err(format!("system_owned_item_type_unknown: {item_type}"));
-        }
-    }
-    for interview in def.interviews.iter().flat_map(IndexMap::values) {
-        non_empty(&interview.item_type, "itemType")?;
-        if !def.item_schemas.contains_key(&interview.item_type) {
-            return Err(format!(
-                "interview_item_type_unknown: {}",
-                interview.item_type
-            ));
-        }
-        if !completeness_rule_valid(&interview.completeness_rule) {
-            return Err("completenessRule is not a known rule".to_owned());
-        }
-        if interview.questions.is_empty() {
-            return Err("questions must not be empty".to_owned());
-        }
-        let mut seen = HashSet::new();
-        for question in &interview.questions {
-            non_empty(&question.key, "question.key")?;
-            non_empty(&question.prompt, "question.prompt")?;
-            if !seen.insert(&question.key) {
-                return Err("interview_key_duplicate".to_owned());
-            }
-            let options = question.options.as_deref().unwrap_or_default();
-            if options.iter().any(String::is_empty) {
-                return Err("options must not be empty strings".to_owned());
-            }
-            if question.kind == QuestionType::Enum && options.is_empty() {
-                return Err("interview_enum_options_missing".to_owned());
-            }
-            if let Some(min) = &question.min_items {
-                if !min.as_f64().is_some_and(|n| n >= 0.0 && n.fract() == 0.0) {
-                    return Err("minItems must be a non-negative integer".to_owned());
-                }
-            }
-        }
-    }
-    let mut literal_targets = HashSet::new();
-    for template in def.artifact_templates.iter().flat_map(IndexMap::values) {
-        non_empty(&template.source, "source")?;
-        non_empty(&template.target, "target")?;
-        let optional = [
-            &template.variant,
-            &template.frontmatter_schema,
-            &template.phase,
-        ];
-        for value in optional.into_iter().flatten() {
-            non_empty(value, "artifactTemplates field")?;
-        }
-        if !safe_relative(&template.source) || !safe_relative(&template.target) {
-            return Err("template_path_invalid".to_owned());
-        }
-        if let Some(phase) = &template.phase {
-            if !phases.contains(phase.as_str()) {
-                return Err("artifactTemplates.phase must reference a declared phase".to_owned());
-            }
-        }
-        if !template.target.contains("${") && !literal_targets.insert(&template.target) {
-            return Err("template_target_duplicate".to_owned());
-        }
-    }
-    for (name, recipe) in def.recipes.iter().flatten() {
-        non_empty(name, "recipe name")?;
-        if recipe.steps.is_empty() {
-            return Err("recipe steps must not be empty".to_owned());
-        }
-        for step in &recipe.steps {
-            match step {
-                RecipeStep::Advance { to } => non_empty(to, "to")?,
-                RecipeStep::AddItem { item_type, .. } => non_empty(item_type, "type")?,
-                RecipeStep::UpdateItem {
-                    item_type, item_id, ..
-                } => {
-                    non_empty(item_type, "type")?;
-                    non_empty(item_id, "itemId")?;
-                }
-                RecipeStep::LinkItems { .. } => {}
-                RecipeStep::RecordAnswers { interview_id, .. } => {
-                    non_empty(interview_id, "interviewId")?
-                }
-            }
-        }
-    }
-    Ok(())
+    Ok(Pinned {
+        def,
+        content_hash,
+        source: None,
+    })
 }

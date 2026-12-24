@@ -9,15 +9,17 @@ use std::rc::Rc;
 use ix_trace_rs::implements;
 use serde_json::{json, Map, Value};
 
-use crate::definition::{Definition, Pinned};
+use crate::definition::{Definition, Interview, Pinned};
 use crate::envelope::Envelope;
 use crate::error::{CoreError, Result};
 use crate::event::{Actor, Event};
 use crate::instance::{Instance, TargetRef};
-use crate::invariants::{built_in, run_built_in, Built, Context};
+use crate::invariants::{built_in, run_built_in, Built, Facts};
 use crate::js::{answer, request, Peer};
 use crate::json;
+use crate::package;
 use crate::runner::{AckInput, CreateInput, Runner, Source};
+use crate::schema;
 use crate::skill::{Batch, Script, Workflow};
 use crate::store::{Runs, Store};
 use crate::template;
@@ -143,15 +145,17 @@ fn create_input(input: &Value) -> Result<CreateInput> {
     })
 }
 
-/// A plugin's workflow. A host's definitions are taken as given, hash included.
+/// A plugin's workflow. A host's definitions are taken as given, hash and all
+/// the properties the runner does not read included.
+#[implements("FR-023-AC-10")]
 fn workflow(entry: &Value, js: &Rc<dyn Peer>) -> Result<Workflow> {
-    let mut definition = entry["definition"].clone();
-    let content_hash = definition
-        .as_object_mut()
-        .and_then(|map| map.shift_remove("contentHash"))
-        .and_then(|hash| hash.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let def: Definition = decode(definition)?;
+    let given = &entry["definition"];
+    let content_hash = text(given, "contentHash").to_owned();
+    let mut read = schema::readable(given.clone());
+    if let Some(map) = read.as_object_mut() {
+        map.shift_remove("contentHash");
+    }
+    let def: Definition = decode(read)?;
     let names = entry["names"]
         .as_array()
         .into_iter()
@@ -159,7 +163,11 @@ fn workflow(entry: &Value, js: &Rc<dyn Peer>) -> Result<Workflow> {
         .filter_map(|n| n.as_str().map(str::to_owned))
         .collect();
     Ok(Workflow {
-        pinned: Pinned { def, content_hash },
+        pinned: Pinned {
+            def,
+            content_hash,
+            source: Some(given.clone()),
+        },
         provider: None,
         script: entry["module"].as_u64().map(|module| Script {
             peer: Rc::clone(js),
@@ -231,16 +239,17 @@ fn operate(runner: &Runner, method: &str, input: &Value) -> Result<Envelope> {
                 note: optional(input, "note"),
             },
         ),
-        "recordAnswers" => {
-            let answers = input["answers"].as_object().cloned().unwrap_or_default();
-            let merge = input["merge"] == true;
-            runner.record_answers(id, text(input, "interviewId"), &answers, merge)
-        }
+        "recordAnswers" => runner.record_answers_value(
+            id,
+            text(input, "interviewId"),
+            input.get("answers"),
+            truthy(&input["merge"]),
+        ),
         "runRecipe" => runner.run_recipe(id, text(input, "name")),
         "addItem" => runner.add_item(id, item_type, &input["item"]),
         "seedSystemOwnedItem" => runner.seed_system_owned_item(id, item_type, &input["item"]),
         "updateItem" => runner.update_item(id, item_type, text(input, "itemId"), &input["patch"]),
-        "linkItems" => runner.link_items(id, &input["link"]),
+        "linkItems" => runner.link(id, input.get("link")),
         other => {
             return Err(CoreError::command_failed(format!("unknown method {other}")));
         }
@@ -279,22 +288,53 @@ fn failure(error: &CoreError) -> Value {
     })
 }
 
-/// A built-in condition, for JavaScript code that calls one.
-fn invariant(asked: &Value) -> Result<Value> {
-    let mut definition = asked["definition"].clone();
-    if let Some(map) = definition.as_object_mut() {
-        map.shift_remove("contentHash");
+/// Whether JavaScript takes `value` for true.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
     }
-    let definition: Definition = decode(definition)?;
-    let instance: Instance = decode(asked["instance"].clone())?;
+}
+
+/// A built-in condition, for JavaScript code that calls one. It decodes only
+/// what the condition reads, as the TypeScript condition does.
+fn invariant(asked: &Value) -> Result<Value> {
     let name = built_in(text(asked, "name"))
         .ok_or_else(|| CoreError::command_failed("unknown built-in invariant"))?;
-    let context = Context {
-        definition: &definition,
-        instance: &instance,
-        arg: text(asked, "arg"),
+    let arg = text(asked, "arg");
+    let instance = &asked["instance"];
+    let list = |key: &str| {
+        instance[key]
+            .as_array()
+            .ok_or_else(|| CoreError::command_failed(format!("the run has no {key} list")))
     };
-    match run_built_in(name, &context) {
+    let mut links: &[Value] = &[];
+    let mut open_questions = 0;
+    let mut interview: Option<Interview> = None;
+    let mut items = Default::default();
+    match name {
+        "acyclic" => links = list("links")?,
+        "no_open_questions" => open_questions = list("openQuestions")?.len(),
+        _ => {
+            if let Some(given) = asked["definition"]["interviews"].get(arg) {
+                let wrapped = json!({ "interviews": { "asked": given } });
+                let mut read = schema::readable(wrapped);
+                interview = Some(decode(read["interviews"]["asked"].take())?);
+                items = decode(instance["items"].clone())?;
+            }
+        }
+    }
+    let facts = Facts {
+        links,
+        open_questions,
+        interview: interview.as_ref(),
+        items: &items,
+        arg,
+    };
+    match run_built_in(name, &facts) {
         Built::Verdict(Ok(())) => Ok(json!({ "result": true })),
         Built::Verdict(Err(refused)) => Ok(json!({
             "result": { "ok": false, "code": refused.code, "details": refused.details },
@@ -321,7 +361,7 @@ fn commit(asked: &Value, cwd: &Path) -> Result<()> {
 }
 
 /// Runs a hidden command; `None` when `command` is not one.
-pub(crate) fn run(command: &str, cwd: &Path) -> Option<u8> {
+pub(crate) fn run(command: &str, argument: Option<&std::ffi::OsStr>, cwd: &Path) -> Option<u8> {
     let mut streams = Streams {
         input: Box::new(std::io::stdin().lock()),
         output: Box::new(std::io::stdout()),
@@ -352,6 +392,17 @@ pub(crate) fn run(command: &str, cwd: &Path) -> Option<u8> {
                     };
                     streams.say(&format!("{}\n", json::compact(&reply)))
                 })
+        }
+        "__package-check" => {
+            let missing = package::missing(&template::resolve(cwd, Path::new(argument?)));
+            if missing.is_empty() {
+                Ok(())
+            } else {
+                Err(CoreError::command_failed(format!(
+                    "no ix-flow binary for {}; a release carries all six",
+                    missing.join(", ")
+                )))
+            }
         }
         _ => return None,
     };

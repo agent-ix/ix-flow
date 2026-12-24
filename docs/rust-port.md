@@ -5,6 +5,12 @@ Frozen source: revision `569900e` (package version 0.3.5). The Rust runner in
 runner; the TypeScript runner stays in `src/` as the reference of that
 comparison.
 
+`pnpm run build` compiles the binary with the toolchain `rust/rust-toolchain.toml`
+names and puts it under `dist/native/`; `pnpm test` then runs the package tests,
+which include the same calls on the released 0.3.5 runner and on this one.
+Publishing is refused unless `dist/native/` holds a binary for linux, darwin and
+win32 on x64 and arm64 (`pnpm run check:binaries`).
+
 ```bash
 cargo test --manifest-path rust/Cargo.toml
 ```
@@ -115,7 +121,7 @@ Stated requirements that the frozen source does not meet as written:
 | FR-002         | the CLI reads no environment or config file for its settings                        | same                       |
 | FR-005-AC-4    | a `terminal` phase with outgoing transitions is accepted                            | same                       |
 | FR-021         | no writer lock: two processes can both pass the version check and lose a write      | lock held across the check |
-| FR-015-AC-2    | custom invariants load from `scripts/invariants.js`                                 | not met, see below         |
+| FR-015-AC-2    | custom invariants load from `scripts/invariants.js`                                 | loaded with Node           |
 
 Behaviour with no requirement before this record (inferred): `progress`,
 `--gate-mode`, `--gate`, `ack --kind` (accepted and ignored), the `resume`
@@ -130,13 +136,15 @@ JavaScript is used only where a JavaScript value has to be run:
 - `rust/js/invariants.mjs` imports a skill's `scripts/invariants.js`, composes
   the evaluators (caller, then built-in, then skill) and calls them;
   `rust/js/node-host.mjs` is the Node process the native program starts to do
-  that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary.
+  that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary. The same process is asked for the words
+  the `yaml` library or `JSON.parse` has for a document that does not parse.
 - `src/native-host.ts` is the `./host` export: it holds a host's store, clock,
   ids, evaluators and batch providers.
 - `src/native-cli.ts` is the `.` export and the bin: the update offer, then the
   native program.
-- `src/binary.ts` finds `dist/native/<platform>-<arch>/`. `IX_FLOW_BINARY`
-  overrides it.
+- `src/binary.ts` finds `dist/native/<platform>-<arch>/` (`IX_FLOW_BINARY`
+  overrides it) and passes the native program the running Node, the package's
+  `yaml` library and the package version.
 
 The native program has three commands for the package, which read JSON on
 stdin: `__host` (one method of `WorkflowCommandRunner`), `__invariant` (one
@@ -172,8 +180,12 @@ decides:
 
 Other differences:
 
-- Message text that comes from the YAML, schema, JSON or operating system
-  library differs. Error codes are the same.
+- Schema errors carry the issue list the TypeScript runner's `zod` prints. YAML
+  and JSON parse errors carry the JavaScript library's words, or the native
+  parser's where no Node can be run or JavaScript accepts the document.
+  Operating system errors are worded as Node words them for a missing file,
+  refused permission, a directory read as a file, a file used as a directory and
+  an existing file; others keep the system's words.
 - Aliases in YAML are limited as the TypeScript library limits them.
 - A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,

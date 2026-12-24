@@ -36,10 +36,10 @@ static FLOAT: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"^[-+]?(?:(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)[eE][-+]?[0-9]+|\.[0-9]+|[0-9]+\.[0-9]*)$")
 });
 
-fn finite(value: f64) -> Parsed<Value> {
-    Number::from_f64(value)
-        .map(Value::Number)
-        .ok_or_else(|| "number is not finite".to_owned())
+/// A number too large to hold is `Infinity` in JavaScript, which it stores and
+/// hashes as `null`.
+fn finite(value: f64) -> Value {
+    Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
 /// The value of an unquoted, untagged scalar.
@@ -55,9 +55,20 @@ fn resolve(text: String) -> Parsed<Value> {
     }
     for (form, radix) in [(&OCTAL, 8), (&HEX, 16)] {
         if form.is_match(&text) {
-            return u64::from_str_radix(text.get(2..).unwrap_or_default(), radix)
-                .map(Value::from)
-                .map_err(|e| e.to_string());
+            let digits = text.get(2..).unwrap_or_default();
+            return Ok(u64::from_str_radix(digits, radix).map_or_else(
+                |_| {
+                    finite(
+                        digits
+                            .chars()
+                            .filter_map(|c| c.to_digit(radix))
+                            .fold(0.0, |total, digit| {
+                                total * f64::from(radix) + f64::from(digit)
+                            }),
+                    )
+                },
+                Value::from,
+            ));
         }
     }
     if INTEGER.is_match(&text) {
@@ -70,14 +81,97 @@ fn resolve(text: String) -> Parsed<Value> {
     } else if !FLOAT.is_match(&text) {
         return Ok(Value::String(text));
     }
-    finite(
-        text.parse()
-            .map_err(|_| "number is not finite".to_owned())?,
-    )
+    text.parse()
+        .map(finite)
+        .map_err(|_| "invalid number".to_owned())
 }
 
-/// The value of a tagged or untagged scalar, as the core schema resolves it.
-/// A tag the schema does not know leaves the scalar as text.
+const CORE_TAG: &str = "tag:yaml.org,2002:";
+
+static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:(?:t|T|[ \t]+)([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2}(?:\.[0-9]+)?)(?:[ \t]*(Z|[-+][012]?[0-9](?::[0-9]{2})?))?)?$",
+    )
+});
+
+/// The instant of a `!!timestamp`, as `toISOString` writes it.
+fn timestamp(text: &str) -> Parsed<Value> {
+    let bad = || "!!timestamp expects a date, starting with yyyy-mm-dd".to_owned();
+    let found = TIMESTAMP.captures(text).ok_or_else(bad)?;
+    let part = |i: usize| {
+        found
+            .get(i)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let seconds: f64 = found
+        .get(6)
+        .map_or(Ok(0.0), |m| m.as_str().parse())
+        .map_err(|_| bad())?;
+    let months = part(2) - 1;
+    let first = chrono::NaiveDate::from_ymd_opt(
+        i32::try_from(part(1) + months.div_euclid(12)).map_err(|_| bad())?,
+        u32::try_from(months.rem_euclid(12) + 1).map_err(|_| bad())?,
+        1,
+    )
+    .and_then(|date| date.and_hms_opt(0, 0, 0))
+    .ok_or_else(bad)?;
+    let mut offset = 0;
+    if let Some(zone) = found.get(7).map(|m| m.as_str()).filter(|z| *z != "Z") {
+        let (hours, minutes) = zone
+            .get(1..)
+            .unwrap_or_default()
+            .split_once(':')
+            .unwrap_or((zone.get(1..).unwrap_or_default(), "0"));
+        let number = |t: &str| t.parse::<i64>().map_err(|_| bad());
+        let mut total = number(hours)? * 60 + number(minutes)?;
+        // A bare hour below 30 is what the library reads as hours.
+        if !zone.contains(':') && total < 30 * 60 {
+            total = number(hours)? * 60;
+        }
+        offset = if zone.starts_with('-') { -total } else { total };
+    }
+    // `Date.UTC` carries each part that is past its range into the next.
+    let millis = ((part(3) - 1) * 86_400 + part(4) * 3600 + (part(5) - offset) * 60) * 1000
+        + (seconds * 1000.0).floor() as i64;
+    let at = first
+        .checked_add_signed(chrono::TimeDelta::milliseconds(millis))
+        .ok_or_else(bad)?;
+    let iso = at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    Ok(marked(json::DATE, Value::from(iso)))
+}
+
+fn marked(key: &str, value: Value) -> Value {
+    let mut map = Map::new();
+    map.insert(key.to_owned(), value);
+    Value::Object(map)
+}
+
+/// The bytes of a `!!binary`, ignoring what is not base64 as Node does.
+fn binary(text: &str) -> Value {
+    let mut bytes = Vec::new();
+    let (mut held, mut bits) = (0_u32, 0_u32);
+    for c in text.chars().take_while(|c| *c != '=') {
+        let digit = match c {
+            'A'..='Z' => u32::from(c) - u32::from('A'),
+            'a'..='z' => u32::from(c) - u32::from('a') + 26,
+            '0'..='9' => u32::from(c) - u32::from('0') + 52,
+            '+' | '-' => 62,
+            '/' | '_' => 63,
+            _ => continue,
+        };
+        held = ((held << 6) | digit) & 0x3F_FFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(Value::from((held >> bits) & 0xFF));
+        }
+    }
+    marked(json::BYTES, Value::Array(bytes))
+}
+
+/// The value of a tagged or untagged scalar, as the TypeScript library
+/// resolves it. A tag that does not fit leaves the scalar as text.
 fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Parsed<Value> {
     let Some(tag) = tag else {
         return if style == TScalarStyle::Plain {
@@ -86,19 +180,60 @@ fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Parsed<Value>
             Ok(Value::String(text))
         };
     };
-    let resolved = if tag.handle == "tag:yaml.org,2002:" {
-        resolve(text.clone()).ok().filter(|value| {
-            matches!(
-                (tag.suffix.as_str(), value),
-                ("int" | "float", Value::Number(_))
-                    | ("bool", Value::Bool(_))
-                    | ("null", Value::Null)
-            )
-        })
-    } else {
-        None
+    if tag.handle != CORE_TAG {
+        return Ok(Value::String(text));
+    }
+    let fits = match tag.suffix.as_str() {
+        "timestamp" => return timestamp(&text),
+        "binary" => return Ok(binary(&text)),
+        "int" => [&INTEGER, &OCTAL, &HEX].iter().any(|f| f.is_match(&text)),
+        "float" => FLOAT.is_match(&text) || NOT_FINITE.is_match(&text),
+        "bool" => TRUE.is_match(&text) || FALSE.is_match(&text),
+        "null" => NULL.is_match(&text),
+        _ => false,
     };
-    Ok(resolved.unwrap_or(Value::String(text)))
+    if fits {
+        resolve(text)
+    } else {
+        Ok(Value::String(text))
+    }
+}
+
+/// What a `!!set`, `!!omap` or `!!pairs` tag makes of its collection.
+fn collection(value: Value, tag: Option<&Tag>) -> Parsed<Value> {
+    let Some(suffix) = tag
+        .filter(|t| t.handle == CORE_TAG)
+        .map(|t| t.suffix.as_str())
+    else {
+        return Ok(value);
+    };
+    // A `Set` and a `Map` have no own keys, so both write as `{}`.
+    let empty = || Value::Object(Map::new());
+    match (suffix, value) {
+        ("set", Value::Object(map)) if map.values().all(Value::is_null) => Ok(empty()),
+        ("set", Value::Object(_)) => Err("Set items must all have null values".to_owned()),
+        ("omap", Value::Array(_)) => Ok(empty()),
+        ("pairs", Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::Object(map) if map.len() > 1 => {
+                    Err("Each pair must have its own sequence indicator".to_owned())
+                }
+                Value::Object(map) => Ok(Value::Object(map)),
+                other => Ok(marked(
+                    &match other {
+                        Value::String(s) => s,
+                        Value::Number(n) => json::number(&n),
+                        Value::Bool(b) => b.to_string(),
+                        _ => String::new(),
+                    },
+                    Value::Null,
+                )),
+            })
+            .collect::<Parsed<Vec<_>>>()
+            .map(Value::Array),
+        (_, value) => Ok(value),
+    }
 }
 
 /// How the TypeScript library prints a node that is used as a mapping key.
@@ -107,6 +242,8 @@ enum Repr {
     Scalar(String),
     Seq(Vec<Repr>),
     Map(Vec<(Repr, Repr)>),
+    /// An item with the comment lines before it and the one after it.
+    Noted(Vec<String>, Box<Repr>, Option<String>),
 }
 
 impl Repr {
@@ -115,6 +252,7 @@ impl Repr {
         let inner = indent + 2;
         let (open, close, lines): (char, char, Vec<String>) = match self {
             Self::Scalar(text) => return text.clone(),
+            Self::Noted(_, inside, _) => return inside.flow(indent),
             Self::Seq(items) => ('[', ']', items.iter().map(|i| i.flow(inner)).collect()),
             Self::Map(pairs) => (
                 '{',
@@ -129,18 +267,96 @@ impl Repr {
             return format!("{open}{close}");
         }
         let last = lines.len() - 1;
+        let notes: Vec<(&[String], Option<&String>)> = match self {
+            Self::Seq(items) => items.iter().map(Self::notes).collect(),
+            Self::Map(pairs) => pairs.iter().map(|(k, _)| k.notes()).collect(),
+            _ => Vec::new(),
+        };
+        let pad = " ".repeat(inner);
+        let commented = notes.iter().any(|(b, a)| !b.is_empty() || a.is_some());
         let lines: Vec<String> = lines
             .into_iter()
+            .zip(notes)
             .enumerate()
-            .map(|(i, line)| if i < last { format!("{line},") } else { line })
+            .map(|(i, (line, (before, after)))| {
+                let comma = if i < last { "," } else { "" };
+                let lead: String = before.iter().map(|c| format!("{c}\n{pad}")).collect();
+                let tail = after.map(|c| format!(" {c}")).unwrap_or_default();
+                format!("{lead}{line}{comma}{tail}")
+            })
             .collect();
         let width: usize = 2 + lines.iter().map(|l| l.len() + 2).sum::<usize>();
-        if width > 80 || lines.iter().any(|l| l.contains('\n')) {
-            let pad = " ".repeat(inner);
+        if commented || width > 80 || lines.iter().any(|l| l.contains('\n')) {
             let body: String = lines.iter().map(|l| format!("\n{pad}{l}")).collect();
             format!("{open}{body}\n{}{close}", " ".repeat(indent))
         } else {
             format!("{open} {} {close}", lines.join(" "))
+        }
+    }
+}
+
+impl Repr {
+    fn notes(&self) -> (&[String], Option<&String>) {
+        match self {
+            Self::Noted(before, _, after) => (before, after.as_ref()),
+            _ => (&[], None),
+        }
+    }
+}
+
+/// The comments of `text`, each with whether something precedes it on its line.
+fn comments(text: &[char]) -> Vec<(bool, String)> {
+    let mut found = Vec::new();
+    let (mut quote, mut content, mut at) = (None, false, 0);
+    while let Some(&c) = text.get(at) {
+        match (quote, c) {
+            (_, '\n') => content = false,
+            (Some('"'), '\\') => at += 1,
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => (quote, content) = (Some(c), true),
+            (None, '#')
+                if at
+                    .checked_sub(1)
+                    .and_then(|i| text.get(i))
+                    .is_none_or(|p| p.is_whitespace()) =>
+            {
+                let line: String = text.iter().skip(at).take_while(|c| **c != '\n').collect();
+                at += line.chars().count();
+                found.push((content, line.trim_end().to_owned()));
+                continue;
+            }
+            (None, c) => content |= !c.is_whitespace(),
+        }
+        at += 1;
+    }
+    found
+}
+
+/// Attaches the comments between consecutive item starts to their items.
+/// `marks` holds the start of each item and then the end of the collection.
+fn annotate(items: &mut [&mut Repr], source: &[char], start: usize, marks: &[usize]) {
+    let mut before: Vec<Vec<String>> = vec![Vec::new(); items.len()];
+    let mut after: Vec<Option<String>> = vec![None; items.len()];
+    let mut from = start;
+    for (index, &to) in marks.iter().enumerate() {
+        let gap = source.get(from..to.min(source.len())).unwrap_or_default();
+        for (trailing, comment) in comments(gap) {
+            match index.checked_sub(1) {
+                Some(previous) if trailing => after[previous] = Some(comment),
+                _ => {
+                    if let Some(lines) = before.get_mut(index) {
+                        lines.push(comment);
+                    }
+                }
+            }
+        }
+        from = to;
+    }
+    for ((item, before), after) in items.iter_mut().zip(before).zip(after) {
+        if !before.is_empty() || after.is_some() {
+            let inside = std::mem::replace(*item, Repr::Scalar(String::new()));
+            **item = Repr::Noted(before, Box::new(inside), after);
         }
     }
 }
@@ -187,6 +403,10 @@ struct Builder<'a> {
     anchors: HashMap<usize, Anchor>,
     nodes: usize,
     expanded: usize,
+    /// The text, for the comments a printed key keeps.
+    source: Vec<char>,
+    /// Where the last event started.
+    at: usize,
     /// The scan failure of the last event, which carries where it happened.
     failed: Option<ScanError>,
 }
@@ -194,7 +414,10 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn next(&mut self) -> Parsed<Event> {
         match self.parser.next_token() {
-            Ok((event, _)) => Ok(event),
+            Ok((event, marker)) => {
+                self.at = marker.index();
+                Ok(event)
+            }
             Err(e) => {
                 let text = e.to_string();
                 self.failed = Some(e);
@@ -260,13 +483,16 @@ impl Builder<'_> {
                 holds.scalar = true;
                 (scalar(text, style, tag.as_ref())?, anchor)
             }
-            Event::SequenceStart(anchor, _) => {
+            Event::SequenceStart(anchor, tag) => {
+                let start = self.at;
+                let mut marks = Vec::new();
                 let mut items = Vec::new();
                 let mut reprs = Vec::new();
                 loop {
                     match self.next()? {
                         Event::SequenceEnd => break,
                         event => {
+                            marks.push(self.at);
                             let (item, held, shown) = self.node(event, depth + 1, keyed)?;
                             holds.add(held);
                             items.push(item);
@@ -277,11 +503,20 @@ impl Builder<'_> {
                     }
                 }
                 if keyed {
+                    marks.push(self.at);
+                    annotate(
+                        &mut reprs.iter_mut().collect::<Vec<_>>(),
+                        &self.source,
+                        start,
+                        &marks,
+                    );
                     repr = Repr::Seq(reprs);
                 }
-                (Value::Array(items), anchor)
+                (collection(Value::Array(items), tag.as_ref())?, anchor)
             }
-            Event::MappingStart(anchor, _) => {
+            Event::MappingStart(anchor, tag) => {
+                let start = self.at;
+                let mut marks = Vec::new();
                 let mut map = Map::new();
                 let mut seen = HashSet::new();
                 let mut reprs = Vec::new();
@@ -289,10 +524,11 @@ impl Builder<'_> {
                     let (key, key_repr) = match self.next()? {
                         Event::MappingEnd => break,
                         event => {
-                            let collection =
+                            marks.push(self.at);
+                            let nested =
                                 matches!(event, Event::SequenceStart(..) | Event::MappingStart(..));
                             let (node, held, shown) =
-                                self.node(event, depth + 1, keyed || collection)?;
+                                self.node(event, depth + 1, keyed || nested)?;
                             holds.add(held);
                             (key(node, &shown, &mut seen)?, shown)
                         }
@@ -307,9 +543,16 @@ impl Builder<'_> {
                     map.insert(key, value);
                 }
                 if keyed {
+                    marks.push(self.at);
+                    annotate(
+                        &mut reprs.iter_mut().map(|(k, _)| k).collect::<Vec<_>>(),
+                        &self.source,
+                        start,
+                        &marks,
+                    );
                     repr = Repr::Map(reprs);
                 }
-                (Value::Object(map), anchor)
+                (collection(Value::Object(map), tag.as_ref())?, anchor)
             }
             Event::Alias(id) => {
                 let (value, repr) = self.alias(id)?;
@@ -477,6 +720,8 @@ pub(crate) fn parse(text: &str) -> Parsed<Value> {
     loop {
         let mut builder = Builder {
             parser: Parser::new_from_str(&text),
+            source: text.chars().collect(),
+            at: 0,
             anchors: HashMap::new(),
             nodes: 0,
             expanded: 0,

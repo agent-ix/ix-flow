@@ -98,6 +98,10 @@ fn invalid_definitions_are_refused() {
             "version: \"1\"\nrecipes: { a: { steps: [{ command: shell, run: ls }] } }",
         ),
         (
+            "version: \"1\"",
+            "version: \"1\"\nrecipes: { a: { steps: [{ command: add-item, type: t }] } }",
+        ),
+        (
             "transitions: [{ from: open, to: closed }]",
             "transitions: [[open, closed]]",
         ),

@@ -1,0 +1,562 @@
+/**
+ * The same calls on the released TypeScript runner 0.3.5 and on the native
+ * runner, compared.
+ */
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { trace } from "@agent-ix/ix-trace-ts/vitest";
+import { WorkflowCommandRunner as TypeScriptRunner } from "ix-flow-0.3.5/host";
+
+import { WorkflowCommandRunner } from "../src/native-host";
+import { packageVersion } from "../src/version";
+
+const root = resolve(__dirname, "..");
+const require = createRequire(import.meta.url);
+const released = join(root, "node_modules/ix-flow-0.3.5/bin/ix-flow.js");
+const binary = process.env.IX_FLOW_BINARY!;
+const yaml = pathToFileURL(require.resolve("yaml")).href;
+const temporary: string[] = [];
+
+function directory(): string {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "ix-flow-compare-")));
+  temporary.push(path);
+  return path;
+}
+
+afterAll(() => {
+  for (const path of temporary) rmSync(path, { recursive: true, force: true });
+});
+
+function write(at: string, path: string, content: string | Buffer): void {
+  const file = join(at, path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
+
+function skill(at: string, definition: string): void {
+  write(
+    at,
+    "skill/SKILL.md",
+    "---\nmetadata:\n  ix-flow-workflows: ./workflows\n---\n",
+  );
+  write(at, "skill/workflows/w/def.yaml", definition);
+}
+
+const DEFINITION = `
+name: w
+version: "1"
+initialPhase: open
+phases: [{ name: open }, { name: closed, terminal: true }]
+transitions: [{ from: open, to: closed }]
+`;
+
+/** One command line on one runner, in its own directory. */
+function command(
+  runner: "released" | "native",
+  cwd: string,
+  args: string[],
+  env: Record<string, string> = {},
+): { status: number | null; signal: string | null; out: string } {
+  const all = [...args, "--state-dir", "flows", "--json"];
+  const [program, argv] =
+    runner === "released"
+      ? [process.execPath, [released, ...all]]
+      : [binary, all];
+  const run = spawnSync(program as string, argv as string[], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      IX_FLOW_YAML: yaml,
+      IX_FLOW_VERSION: packageVersion(),
+      ...env,
+    },
+  });
+  return {
+    status: run.status,
+    signal: run.signal,
+    out: (run.stdout + run.stderr).replaceAll(cwd, "<cwd>"),
+  };
+}
+
+/** What both runners print for one command over the same files. */
+function both(files: (at: string) => void, args: string[]) {
+  const [old, native] = (["released", "native"] as const).map((runner) => {
+    const cwd = directory();
+    files(cwd);
+    return { ...command(runner, cwd, args), cwd };
+  });
+  return { old, native };
+}
+
+const RUN = ["run", "--path", "skill", "--id", "r"];
+
+function runFile(cwd: string) {
+  return JSON.parse(readFileSync(join(cwd, "flows/instances/r.json"), "utf8"));
+}
+
+test("an invalid definition is refused in the released words", () => {
+  trace("FR-014-AC-2", "FR-014-AC-3", "FR-014-AC-4", "FR-014-AC-5");
+  const step = (body: string) => `${DEFINITION}recipes: { a: ${body} }\n`;
+  const question = (body: string) =>
+    `${DEFINITION}itemSchemas: { t: {} }\ninterviews: { i: { itemType: t, questions: [${body}] } }\n`;
+  const definitions = [
+    "[]",
+    "name: 1\nphases: {}",
+    "name: []\nversion: ''\ninitialPhase: { length: 0 }\nphases: []",
+    DEFINITION.replace("initialPhase: open", "initialPhase: gone"),
+    DEFINITION.replace("to: closed }", "to: gone, extra: 1, 2: x }"),
+    `${DEFINITION}description: null\nitemSchemas: []\nlinkSchemas: null\nterminal: 1\n`,
+    `${DEFINITION}systemOwnedItemTypes: [x, x]\n`,
+    step("{ steps: [] }"),
+    step("{ steps: [1, { command: shell }] }"),
+    step("{ steps: [{ command: add-item, type: t }] }"),
+    step("{ steps: [{ command: update-item, type: t, itemId: i }] }"),
+    step("{ steps: [{ command: link-items }] }"),
+    step("{ steps: [{ command: advance, to: '', more: 1, most: 2 }] }"),
+    step(
+      "{ steps: [{ command: record-answers, interviewId: '', answers: null, merge: null }] }",
+    ),
+    `${DEFINITION}recipes: { '': { steps: [] } }\n`,
+    question("{ key: k, prompt: p, type: enum, required: true }"),
+    question(
+      "{ key: k, prompt: p, type: number, required: 1, options: x, guidance: null, followUpIf: full, minItems: -1.5 }",
+    ),
+    question(
+      "{ key: k, prompt: p, type: int, required: true, minItems: -1e300 }",
+    ),
+    question(
+      "{ key: k, prompt: p, type: int, required: true, minItems: 1e300 }",
+    ),
+    question(
+      "{ key: k, prompt: p, type: bool, required: true }, { key: k, prompt: p, type: bool, required: true }",
+    ),
+    `${DEFINITION}itemSchemas: { t: {} }\ninterviews: { i: { itemType: u, completenessRule: some, questions: [] } }\n`,
+    `${DEFINITION}artifactTemplates:\n  a: { source: /x, target: ../y, phase: gone }\n  b: { source: s, target: same }\n  c: { source: s, target: same }\n`,
+    "name: [unclosed",
+    "a: b: c",
+  ];
+  for (const definition of definitions) {
+    const { old, native } = both((at) => skill(at, definition), RUN);
+    // A failed `--json` command exits 1 here and 0 there, by FR-023-AC-7.
+    expect(native.out, definition).toBe(old.out);
+  }
+}, 60_000);
+
+test("unreadable input is refused in the released words", () => {
+  trace("FR-016-AC-2", "FR-007-AC-4", "FR-023-AC-4");
+  const bad = (at: string) =>
+    write(at, "skill/SKILL.md", "---\nmetadata: [\n---\n");
+  const unreadable = (at: string) => {
+    skill(at, DEFINITION);
+    rmSync(join(at, "skill/workflows/w/def.yaml"));
+    mkdirSync(join(at, "skill/workflows/w/def.yaml"));
+  };
+  const broken = (at: string) => write(at, "flows/instances/r.json", "{ not");
+  for (const [files, args] of [
+    [bad, RUN],
+    [unreadable, RUN],
+    [broken, ["status", "r"]],
+    [broken, ["add-item", "r", "t", "--item", "{ not"]],
+    [broken, ["add-item", "r", "t", "--item-file", "absent.json"]],
+  ] as const) {
+    const { old, native } = both(files, [...args]);
+    expect(native.out, args.join(" ")).toBe(old.out);
+  }
+}, 60_000);
+
+test("tagged and oversized YAML values pin the released definition hash", () => {
+  trace("FR-023-AC-1");
+  const values = [
+    "!!float 1",
+    "!!float 1.5",
+    "!!int '7'",
+    "!!int abc",
+    "!!null x",
+    "!!bool yes",
+    "!!str 5",
+    "!!foo bar",
+    "!custom { b: 1 }",
+    "!!set { x, y }",
+    "!!set {}",
+    "!!binary aGk=",
+    "!!binary '%%%'",
+    "!!timestamp 2001-01-01",
+    "!!timestamp 2001-12-14t21:59:43.10-05:00",
+    "!!omap [ { x: 1 }, { y: 2 } ]",
+    "!!pairs [ { x: 1 }, { x: 2 } ]",
+    "1e400",
+    "-1e400",
+    ".inf",
+    ".nan",
+    "0xffffffffffffffffffff",
+    "99999999999999999999",
+  ];
+  const keys = [
+    "? [a, # c\n     b]\n  : 1",
+    "? [ # c\n     a, b]\n  : 1",
+    "? [a, b # c\n    ]\n  : 1",
+    "? {x: 1, # c\n     y: 2}\n  : 1",
+    "? - a\n    # c\n    - b\n  : 1",
+    "? [a, [x, # d\n     y]]\n  : 1",
+    "? [a, b] # trailing\n  : 1",
+  ];
+  const definitions = [
+    ...values.map((value) => `  a: ${value}`),
+    ...keys.map((key) => `  ${key}`),
+  ];
+  for (const body of definitions) {
+    const definition = `${DEFINITION}itemSchemas:\n${body}\n`;
+    const { old, native } = both((at) => skill(at, definition), RUN);
+    expect(old.out, body).toContain('"ok": true');
+    expect(native.out, body).toContain('"ok": true');
+    const hash = (cwd: string) => runFile(cwd).workflowDefinitionHash;
+    expect(hash(native.cwd), body).toBe(hash(old.cwd));
+  }
+}, 60_000);
+
+test("a template that is not UTF-8 renders to the released bytes", () => {
+  trace("FR-010-AC-1");
+  const files = (at: string) => {
+    skill(
+      at,
+      `${DEFINITION}artifactTemplates: { a: { source: t.md, target: out.md } }\n`,
+    );
+    write(at, "skill/t.md", Buffer.from([0x61, 0xff, 0xe2, 0x82, 0x0a]));
+  };
+  const [old, native] = (["released", "native"] as const).map((runner) => {
+    const cwd = directory();
+    files(cwd);
+    command(runner, cwd, RUN);
+    command(runner, cwd, ["advance", "r", "closed"]);
+    return readFileSync(join(cwd, "out.md"));
+  });
+  expect(native).toEqual(old);
+}, 60_000);
+
+const plugins = () => [
+  {
+    name: "p",
+    workflows: [
+      {
+        def: {
+          name: "w",
+          version: "1",
+          initialPhase: "open",
+          extra: "kept",
+          phases: [
+            { name: "open", color: "red" },
+            { name: "closed", terminal: true },
+          ],
+          transitions: [
+            {
+              from: "open",
+              to: "closed",
+              invariants: ["gate", "batch:one", "probe"],
+              defaultGate: "hitl" as const,
+              weight: 3,
+            },
+          ],
+          itemSchemas: { t: {}, sys: {}, notes: {} },
+          systemOwnedItemTypes: ["sys"],
+          interviews: {
+            i: {
+              itemType: "notes",
+              questions: [
+                {
+                  key: "k",
+                  prompt: "Why?",
+                  type: "text" as const,
+                  required: true,
+                  followUpIf: "nonEmpty" as const,
+                },
+              ],
+            },
+          },
+          recipes: {
+            seed: {
+              steps: [
+                {
+                  command: "add-item" as const,
+                  type: "t",
+                  item: { id: "recipe" },
+                },
+              ],
+            },
+          },
+          contentHash: "1".repeat(64),
+        },
+        invariants: {
+          gate: () => true,
+          // A built-in reads only what it needs of what it is handed.
+          probe: (context: {
+            invariants: Record<string, (c: unknown) => unknown>;
+          }) =>
+            context.invariants.acyclic({
+              ...context,
+              definition: {},
+              instance: { links: [] },
+            }),
+        },
+        invariantProvider: {
+          owns: (reference: string) => reference.startsWith("batch:"),
+          evaluate: (_context: unknown, references: readonly string[]) =>
+            new Map(references.map((reference) => [reference, true])),
+        },
+      },
+    ],
+  },
+];
+
+type Host = InstanceType<typeof WorkflowCommandRunner>;
+
+/** Every method of the host runner, with the inputs JavaScript lets through. */
+async function calls(runner: Host, service: Host): Promise<unknown[]> {
+  const out: unknown[] = [];
+  const say = async (result: Promise<unknown>) => {
+    const envelope = await result;
+    out.push(JSON.parse(JSON.stringify(envelope)));
+    return envelope as { open_gates?: { token: string }[] };
+  };
+  const answers = (value: unknown, merge?: unknown) =>
+    say(
+      runner.recordAnswers({
+        id: "r",
+        interviewId: "i",
+        answers: value as Record<string, unknown>,
+        merge: merge as boolean,
+      }),
+    );
+  await say(runner.create({ definitionName: "w", id: "r", name: "n" }));
+  await say(runner.status("r"));
+  await say(runner.progress("r"));
+  await say(runner.addItem({ id: "r", type: "t", item: { id: "a" } }));
+  await say(
+    runner.addItem({
+      id: "r",
+      type: "t",
+      item: { id: "b", text: "line\u2028and\u2029end" },
+    }),
+  );
+  await say(
+    runner.updateItem({
+      id: "r",
+      type: "t",
+      itemId: "a",
+      patch: { done: true },
+    }),
+  );
+  await say(runner.linkItems({ id: "r", link: { from: "a", to: "b" } }));
+  await say(runner.linkItems({ id: "r" } as { id: string; link: unknown }));
+  await say(
+    runner.seedSystemOwnedItem({ id: "r", type: "sys", item: { id: "s" } }),
+  );
+  await say(
+    service.seedSystemOwnedItem({ id: "r", type: "sys", item: { id: "s" } }),
+  );
+  for (const value of [
+    { k: "because" },
+    undefined,
+    null,
+    "ab",
+    "",
+    [1],
+    [],
+    5,
+    true,
+  ]) {
+    await answers(value);
+  }
+  await answers({ k: "again" }, "yes");
+  await say(runner.runRecipe({ id: "r", name: "seed" }));
+  await say(runner.runRecipe({ id: "r", name: "none" }));
+  const deferred = await say(runner.advance({ id: "r", to: "closed" }));
+  const token = deferred.open_gates?.[0]?.token ?? "none";
+  await say(runner.ack({ id: "r", token: "wrong" }));
+  await say(runner.ack({ id: "r", token, reviewer: "", note: "" }));
+  await say(runner.advance({ id: "r", to: "closed" }));
+  await say(runner.history("r"));
+  await say(runner.verifyChain("r"));
+  await say(runner.status("absent"));
+  return out;
+}
+
+test("the ./host runner answers every method as the released one does", async () => {
+  trace("FR-023-AC-10");
+  const run = async (Runner: typeof WorkflowCommandRunner) => {
+    const cwd = directory();
+    let ids = 0;
+    const options = {
+      cwd,
+      config: { stateDir: "flows" },
+      plugins: plugins() as never,
+      actor: { kind: "agent" as const, id: "tester" },
+      invariants: { gate: () => true },
+      now: () => new Date(0),
+      idFactory: () => `id-${ids++}`,
+    };
+    const results = await calls(
+      new Runner(options),
+      new Runner({ ...options, actor: { kind: "service", id: "host" } }),
+    );
+    return {
+      results: JSON.parse(JSON.stringify(results).replaceAll(cwd, "<cwd>")),
+      file: runFile(cwd),
+    };
+  };
+  const old = await run(
+    TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
+  );
+  const native = await run(WorkflowCommandRunner);
+  native.results.forEach((result: unknown, index: number) => {
+    expect(result, `call ${index}`).toEqual(old.results[index]);
+  });
+  expect(native.file).toEqual(old.file);
+}, 120_000);
+
+const scripted = (at: string, module: string) => {
+  skill(
+    at,
+    DEFINITION.replace("to: closed }", "to: closed, invariants: [g] }"),
+  );
+  write(at, "skill/scripts/invariants.js", module);
+  write(at, "skill/scripts/package.json", '{"type":"module"}');
+};
+
+test("a module's load-time callbacks run before it is asked", () => {
+  trace("FR-015-AC-2", "FR-023-AC-6");
+  for (const later of [
+    'import { readFile } from "node:fs/promises";\nreadFile(new URL(import.meta.url)).then(() => { blocked = true; });',
+    "setImmediate(() => { blocked = true; });",
+    "setTimeout(() => { blocked = true; }, 0);",
+  ]) {
+    const cwd = directory();
+    scripted(
+      cwd,
+      `let blocked = false;\n${later}\nexport const invariants = { g: () => !blocked };\n`,
+    );
+    command("native", cwd, RUN);
+    command("native", cwd, ["advance", "r", "closed"]);
+    expect(runFile(cwd).phase, later).toBe("open");
+  }
+});
+
+test("a skill's gate that cannot be decided writes nothing", () => {
+  trace("FR-023-AC-6");
+  const cwd = directory();
+  scripted(
+    cwd,
+    'export const invariants = { g: () => ({ ok: false, code: "c", details: { n: 1n } }) };\n',
+  );
+  expect(command("native", cwd, RUN).status).toBe(0);
+  const before = readFileSync(join(cwd, "flows/instances/r.json"));
+  // A reply the runner cannot read, from a stand-in for node.
+  const garbled = join(cwd, "garbled.mjs");
+  writeFileSync(
+    garbled,
+    `#!${process.execPath}
+import { createInterface } from "node:readline";
+let nonce;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!nonce) nonce = JSON.parse(line).nonce;
+  else process.stdout.write("\\x1e" + nonce + "garbled\\n");
+});
+`,
+  );
+  chmodSync(garbled, 0o755);
+  const hosts: Record<string, string>[] = [
+    {},
+    { IX_FLOW_NODE: join(cwd, "absent") },
+    ...(process.platform === "win32" ? [] : [{ IX_FLOW_NODE: garbled }]),
+  ];
+  for (const env of hosts) {
+    const advanced = command("native", cwd, ["advance", "r", "closed"], env);
+    expect(advanced.status, advanced.out).toBe(1);
+    expect(readFileSync(join(cwd, "flows/instances/r.json"))).toEqual(before);
+  }
+});
+
+test("a caller's invariant takes precedence over the skill's", async () => {
+  trace("FR-015-AC-3", "FR-023-AC-6");
+  for (const [passes, phase] of [
+    [true, "closed"],
+    [false, "open"],
+  ] as const) {
+    const cwd = directory();
+    scripted(cwd, `export const invariants = { g: () => ${!passes} };\n`);
+    const runner = new WorkflowCommandRunner({
+      cwd,
+      config: { stateDir: "flows" },
+      invariants: { g: () => passes },
+    });
+    const created = await runner.create({
+      id: "r",
+      skillPath: join(cwd, "skill"),
+    });
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    await runner.advance({ id: "r", to: "closed" });
+    expect(runFile(cwd).phase).toBe(phase);
+  }
+});
+
+test.runIf(process.platform !== "win32")(
+  "the bin mirrors the native program's exit code and signal",
+  () => {
+    trace("FR-023-AC-11");
+    const cwd = directory();
+    const stand = (body: string) => {
+      const file = join(cwd, "stand-in.mjs");
+      writeFileSync(file, `#!${process.execPath}\n${body}\n`);
+      chmodSync(file, 0o755);
+      return spawnSync(
+        process.execPath,
+        [join(root, "bin/ix-flow.js"), "--version"],
+        { env: { ...process.env, IX_FLOW_BINARY: file } },
+      );
+    };
+    expect(stand("process.exit(7);").status).toBe(7);
+    expect(stand('process.kill(process.pid, "SIGTERM");').signal).toBe(
+      "SIGTERM",
+    );
+  },
+);
+
+test("a platform with no binary is named", () => {
+  trace("FR-023-AC-13");
+  const cwd = directory();
+  cpSync(join(root, "dist"), join(cwd, "dist"), {
+    recursive: true,
+    filter: (from) => from !== join(root, "dist", "native"),
+  });
+  for (const file of ["package.json", "bin/ix-flow.js"]) {
+    write(cwd, file, readFileSync(join(root, file)));
+  }
+  symlinkSync(
+    join(root, "node_modules"),
+    join(cwd, "node_modules"),
+    "junction",
+  );
+  const run = spawnSync(
+    process.execPath,
+    [join(cwd, "bin/ix-flow.js"), "--version"],
+    { encoding: "utf8", env: { ...process.env, IX_FLOW_BINARY: "" } },
+  );
+  expect(run.status).not.toBe(0);
+  expect(run.stderr).toContain(
+    `no native binary for ${process.platform}-${process.arch}`,
+  );
+});

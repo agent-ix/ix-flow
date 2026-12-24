@@ -91,7 +91,7 @@ export default defineConfig({
     env: {
       IX_FLOW_BINARY:
         process.env.IX_FLOW_BINARY ??
-        `${cargoTarget}/debug/ix-flow${process.platform === "win32" ? ".exe" : ""}`,
+        `${cargoTarget}/release/ix-flow${process.platform === "win32" ? ".exe" : ""}`,
     },
     coverage: {
       provider: "v8",

@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 
 import {
   compose,
@@ -16,7 +16,7 @@ import {
   loadModule,
   type Invariants,
 } from "../rust/js/invariants.mjs";
-import { nativeBinary } from "./binary.js";
+import { nativeBinary, nativeEnv } from "./binary.js";
 import type { WorkflowEvent } from "./workflow-core/event.js";
 import type { WorkflowInstance } from "./workflow-core/instance.js";
 import type { InvariantBatchProvider } from "./workflow-core/transition.js";
@@ -43,6 +43,20 @@ export type { WorkflowResultEnvelope } from "./workflow-runner/result.js";
 
 type Run = Promise<WorkflowResultEnvelope<WorkflowInstance>>;
 type Params = Record<string, never>;
+
+/**
+ * The lines of a stream, ended by a newline only: U+2028 and U+2029 are
+ * ordinary text inside the JSON the native runner sends.
+ */
+async function* lines(stream: Readable): AsyncGenerator<string> {
+  stream.setEncoding("utf8");
+  let held = "";
+  for await (const chunk of stream) {
+    const parts = (held + chunk).split("\n");
+    held = parts.pop()!;
+    yield* parts;
+  }
+}
 
 export class WorkflowCommandRunner {
   private readonly modules: Invariants[] = [];
@@ -240,13 +254,14 @@ export class WorkflowCommandRunner {
   private async exchange(request: string): Promise<unknown> {
     const child = spawn(nativeBinary(), ["__host"], {
       stdio: ["pipe", "pipe", "inherit"],
+      env: nativeEnv(),
     });
     let spawnError: Error | undefined;
     child.on("error", (err) => (spawnError = err));
     child.stdin.on("error", () => {});
     child.stdin.write(`${request}\n`);
     try {
-      for await (const line of createInterface({ input: child.stdout })) {
+      for await (const line of lines(child.stdout)) {
         const message = JSON.parse(line);
         if ("result" in message) return message.result;
         if ("failure" in message) {

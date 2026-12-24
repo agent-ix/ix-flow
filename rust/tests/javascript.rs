@@ -217,3 +217,95 @@ fn the_run_index_is_ordered_by_locale() {
         .collect();
     assert_eq!(ids, ["_z", "a", "b", "C"]);
 }
+
+/// An executable header of the kind each platform directory must hold.
+fn header(platform: &str) -> Vec<u8> {
+    let arm = platform.ends_with("arm64");
+    let mut bytes = vec![0_u8; 128];
+    let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+    if platform.starts_with("linux") {
+        put(0, b"\x7fELF");
+        put(18, &(if arm { 0xB7_u16 } else { 0x3E }).to_le_bytes());
+    } else if platform.starts_with("darwin") {
+        put(0, &[0xCF, 0xFA, 0xED, 0xFE]);
+        put(
+            4,
+            &(if arm { 0x0100_000C_u32 } else { 0x0100_0007 }).to_le_bytes(),
+        );
+    } else {
+        put(0, b"MZ");
+        put(0x3C, &64_u32.to_le_bytes());
+        put(64, b"PE\0\0");
+        put(68, &(if arm { 0xAA64_u16 } else { 0x8664 }).to_le_bytes());
+    }
+    bytes
+}
+
+#[trace("FR-023-AC-13")]
+#[test]
+fn publishing_needs_a_binary_for_every_platform() {
+    let project = Project::new();
+    let platforms = [
+        "linux-x64",
+        "linux-arm64",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64",
+    ];
+    let place = |directory: &str, platform: &str| {
+        let extension = if platform.starts_with("win32") {
+            ".exe"
+        } else {
+            ""
+        };
+        let path = project.root().join("native").join(directory);
+        std::fs::create_dir_all(&path).expect("directory");
+        std::fs::write(path.join(format!("ix-flow{extension}")), header(platform)).expect("binary");
+    };
+    for platform in platforms {
+        place(platform, platform);
+    }
+    let check = || program(&project, &["__package-check", "native"], None);
+    assert_eq!(check().status.code(), Some(0));
+
+    // A binary of another architecture does not count, nor does an absent one.
+    place("linux-arm64", "linux-x64");
+    std::fs::remove_file(project.root().join("native/darwin-x64/ix-flow")).expect("removed");
+    let refused = check();
+    assert_eq!(refused.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("linux-arm64, darwin-x64;"), "{said}");
+}
+
+#[trace("FR-006-AC-1")]
+#[test]
+fn the_launcher_names_the_released_version() {
+    let project = Project::new();
+    let output = Command::new(env!("CARGO_BIN_EXE_ix-flow"))
+        .arg("--version")
+        .current_dir(project.root())
+        .env("IX_FLOW_VERSION", "9.8.7")
+        .output()
+        .expect("the program starts");
+    assert_eq!(output.stdout, b"9.8.7\n");
+}
+
+#[trace("FR-013-AC-2", "FR-023-AC-1")]
+#[test]
+fn a_field_added_to_an_event_leaves_the_chain_intact() {
+    let project = Project::new();
+    project.skill("name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n");
+    flow(&project, &["run", "--path", "skill", "--id", "r"]);
+    let path = "flows/instances/r.json";
+    project.write(
+        path,
+        &project
+            .read(path)
+            .replacen("\"prevHash\":", "\"later\": 1, \"prevHash\":", 1),
+    );
+    let text = project.read(path);
+    assert!(text.contains("\"later\": 1"), "{text}");
+    let (verified, _) = flow(&project, &["verify", "r"]);
+    assert_eq!(verified["data"]["ok"], true, "{verified}");
+}

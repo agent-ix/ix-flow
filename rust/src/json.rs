@@ -30,9 +30,14 @@ const SENTINEL_BASE: u32 = 0x10_0000;
 const FIRST_SENTINEL: char = '\u{10D800}';
 /// Marks the next character as itself.
 pub(crate) const ESCAPE: char = '\u{10E000}';
+/// The only key of the object standing for a YAML `!!timestamp`.
+pub(crate) const DATE: &str = "\u{10E001}";
+/// The only key of the object standing for a YAML `!!binary`.
+pub(crate) const BYTES: &str = "\u{10E002}";
+const LAST_RESERVED: char = '\u{10E002}';
 
 fn reserved(c: char) -> bool {
-    (FIRST_SENTINEL..=ESCAPE).contains(&c)
+    (FIRST_SENTINEL..=LAST_RESERVED).contains(&c)
 }
 
 /// The surrogate a sentinel stands for.
@@ -248,7 +253,7 @@ fn array_index(key: &str) -> Option<u32> {
     key.parse::<u32>().ok().filter(|n| *n < u32::MAX)
 }
 
-fn ordered(map: &Map<String, Value>, sort: bool) -> Vec<(&String, &Value)> {
+pub(crate) fn ordered(map: &Map<String, Value>, sort: bool) -> Vec<(&String, &Value)> {
     let mut entries: Vec<_> = map.iter().collect();
     // Stable: non-index keys keep insertion order unless sorting.
     entries.sort_by(|(a, _), (b, _)| match (array_index(a), array_index(b)) {
@@ -293,6 +298,27 @@ fn string(text: &str, out: &mut String) {
     out.push('"');
 }
 
+/// What a JavaScript `Date` or `Buffer` turns into: an ISO string or a
+/// `{type, data}` object when written, and its own keys (none, or the byte
+/// indexes) when hashed.
+fn special(map: &Map<String, Value>, sort: bool) -> Option<Value> {
+    let (key, value) = map.iter().next().filter(|_| map.len() == 1)?;
+    match key.as_str() {
+        DATE if sort => Some(Value::Object(Map::new())),
+        DATE => Some(value.clone()),
+        BYTES if sort => Some(Value::Object(
+            value
+                .as_array()?
+                .iter()
+                .enumerate()
+                .map(|(i, byte)| (i.to_string(), byte.clone()))
+                .collect(),
+        )),
+        BYTES => Some(serde_json::json!({ "type": "Buffer", "data": value })),
+        _ => None,
+    }
+}
+
 fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
     let inner = indent.map(|level| level + 1);
     let newline = |out: &mut String, level: Option<usize>| {
@@ -321,6 +347,10 @@ fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
             out.push(']');
         }
         Value::Object(map) => {
+            if let Some(plain) = special(map, sort) {
+                write(&plain, out, indent, sort);
+                return;
+            }
             out.push('{');
             for (i, (key, item)) in ordered(map, sort).into_iter().enumerate() {
                 if i > 0 {

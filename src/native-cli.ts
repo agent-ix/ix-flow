@@ -8,7 +8,7 @@ import {
   maybeOfferUpdate,
 } from "@agent-ix/ix-cli-core";
 
-import { nativeBinary } from "./binary.js";
+import { nativeBinary, nativeEnv } from "./binary.js";
 import { packageVersion } from "./version.js";
 
 export { packageVersion } from "./version.js";
@@ -36,7 +36,7 @@ export async function main(argv: string[]): Promise<void> {
   await offerUpdate(argv);
   const child = spawn(nativeBinary(), argv, {
     stdio: "inherit",
-    env: { ...process.env, IX_FLOW_NODE: process.execPath },
+    env: nativeEnv(),
   });
   const forward = (signal: NodeJS.Signals) => child.kill(signal);
   for (const signal of SIGNALS) process.on(signal, forward);

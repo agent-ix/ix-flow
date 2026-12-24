@@ -8,9 +8,10 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::error::{CoreError, ErrorCode, Result};
+use crate::error::{node_message, CoreError, ErrorCode, Result};
 use crate::event::Event;
 use crate::instance::{Instance, Summary};
+use crate::js::explain;
 use crate::json;
 
 /// Where runs live: the local files, or a host's own store.
@@ -75,7 +76,7 @@ pub struct Store {
 }
 
 fn io_error(path: &Path, error: &std::io::Error) -> CoreError {
-    CoreError::command_failed(format!("{}: {error}", path.display()))
+    CoreError::command_failed(node_message(error, "open", path))
 }
 
 /// Refuses a run id that would name a file outside `instances/`.
@@ -124,9 +125,12 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_error(&path, &e)),
         };
-        let instance: Instance = json::parse_stored(&text)
-            .map_err(|e| e.to_string())
-            .and_then(json::typed)
+        let parsed = json::parse_stored(&text).map_err(|e| {
+            CoreError::command_failed(
+                explain("json", &text).unwrap_or_else(|| format!("{}: {e}", path.display())),
+            )
+        })?;
+        let instance: Instance = json::typed(parsed)
             .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
         // A write goes to the stored id, so it must name the file it came from.
         if instance.id != id {

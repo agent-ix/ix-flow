@@ -20,7 +20,7 @@ import {
 } from "../src/native-host";
 import type { WorkflowRunnerOptions as Options } from "../src/workflow-runner/runner";
 import { JsonFileInstanceStore } from "../src/workflow-core/store";
-import { WorkflowCommandRunner as TypeScriptRunner } from "../src/workflow-runner/runner";
+import { WorkflowCommandRunner as TypeScriptRunner } from "ix-flow-0.3.5/host";
 
 const root = resolve(__dirname, "..");
 const temporary: string[] = [];
@@ -105,7 +105,9 @@ test("the TypeScript runner reads and advances a native run", async () => {
   };
   const native = new WorkflowCommandRunner(options);
   expect((await native.create({ definitionName: "w", id: "r" })).ok).toBe(true);
-  const typescript = new TypeScriptRunner(options);
+  const typescript = new TypeScriptRunner(
+    options as ConstructorParameters<typeof TypeScriptRunner>[0],
+  );
   expect((await typescript.verifyChain("r")).ok).toBe(true);
   const advanced = await typescript.advance({ id: "r", to: "closed" });
   expect(advanced.current_phase).toBe("closed");

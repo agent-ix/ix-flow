@@ -85,7 +85,8 @@ impl Event {
         event
     }
 
-    /// The hash this event's content should carry.
+    /// The hash this event's content should carry. Fields outside the schema
+    /// are kept but not covered, as in the TypeScript runner.
     #[implements("FR-013-AC-1", "FR-013-AC-4")]
     pub fn expected_hash(&self) -> String {
         let mut actor = json!({ "kind": self.actor.kind, "id": self.actor.id });
@@ -95,7 +96,7 @@ impl Event {
         for (key, value) in &self.actor.extra {
             actor[key.as_str()] = value.clone();
         }
-        let mut content = json!({
+        let content = json!({
             "id": self.id,
             "ts": self.ts,
             "actor": actor,
@@ -103,9 +104,6 @@ impl Event {
             "payload": self.payload,
             "prevHash": self.prev_hash,
         });
-        for (key, value) in &self.extra {
-            content[key.as_str()] = value.clone();
-        }
         sha256_hex(canonical(&content).as_bytes())
     }
 }

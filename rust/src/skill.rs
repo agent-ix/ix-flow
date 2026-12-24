@@ -8,8 +8,8 @@ use ix_trace_rs::implements;
 use serde_json::{json, Value};
 
 use crate::definition::{parse_definition, Pinned};
-use crate::error::{CoreError, ErrorCode, Result};
-use crate::js::{NodeHost, Peer};
+use crate::error::{node_message, CoreError, ErrorCode, Result};
+use crate::js::{explain, NodeHost, Peer};
 use crate::provider::{read_declaration, Provider};
 use crate::yaml;
 
@@ -234,6 +234,7 @@ pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Work
     let frontmatter = match frontmatter_text(&document) {
         None => Value::Null,
         Some(text) => yaml::parse(text).map_err(|e| {
+            let e = explain("yaml", text).unwrap_or(e);
             format_error(
                 format!(
                     "SKILL.md frontmatter is not valid YAML at {}: {e}",
@@ -309,8 +310,11 @@ pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Work
                 &path,
             )
         };
-        let text = fs::read_to_string(&real).map_err(|e| parse_error(e.to_string()))?;
-        let pinned = yaml::parse(&text).map_err(parse_error).and_then(|raw| {
+        let text = fs::read_to_string(&real)
+            .map_err(|e| CoreError::command_failed(node_message(&e, "open", &path)))?;
+        let parsed =
+            yaml::parse(&text).map_err(|e| parse_error(explain("yaml", &text).unwrap_or(e)));
+        let pinned = parsed.and_then(|raw| {
             parse_definition(raw).map_err(|e| {
                 path_error(
                     ErrorCode::DefinitionSchemaInvalid,

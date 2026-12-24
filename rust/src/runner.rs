@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use indexmap::IndexMap;
 use ix_trace_rs::implements;
@@ -17,7 +18,7 @@ use crate::event::{verify_chain, Actor, ActorKind, Event, GENESIS_HASH};
 use crate::instance::{Gate, GateAck, Instance, SkillPathRef, TargetRef};
 use crate::invariants::{
     built_in, follow_ups, run_built_in, validate_answers, Built, Context, Evaluator, Evaluators,
-    Failure, Verdict,
+    Facts, Failure, Verdict,
 };
 use crate::js::{NodeHost, Peer};
 use crate::json;
@@ -27,6 +28,18 @@ use crate::template::{self, ArtifactRecord, Roots, Scope};
 
 /// Version of this program.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The version reported: the npm package's when its launcher names it, since a
+/// release moves only `package.json`.
+pub fn version() -> &'static str {
+    static REPORTED: LazyLock<String> = LazyLock::new(|| {
+        std::env::var("IX_FLOW_VERSION")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| VERSION.to_owned())
+    });
+    &REPORTED
+}
 
 const WRITER_VERSION: &str = "0.1.0";
 
@@ -168,8 +181,37 @@ fn encode<T: serde::Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| CoreError::command_failed(e.to_string()))
 }
 
+/// The own enumerable properties `Object.keys` finds in `value`.
+fn object_keys(value: Option<&Value>) -> Result<Map<String, Value>> {
+    let indexed = |items: Vec<Value>| {
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| (index.to_string(), item))
+            .collect()
+    };
+    Ok(match value {
+        None | Some(Value::Null) => {
+            return Err(CoreError::command_failed(
+                "Cannot convert undefined or null to object",
+            ))
+        }
+        Some(Value::Object(map)) => map.clone(),
+        Some(Value::Array(items)) => indexed(items.clone()),
+        Some(Value::String(text)) => indexed(
+            text.encode_utf16()
+                .map(|unit| Value::from(String::from_utf16_lossy(&[unit])))
+                .collect(),
+        ),
+        Some(Value::Bool(_) | Value::Number(_)) => Map::new(),
+    })
+}
+
 /// The definition as a JavaScript evaluator sees it.
 fn shown_definition(pinned: &Pinned) -> Result<Value> {
+    if let Some(given) = &pinned.source {
+        return Ok(given.clone());
+    }
     let mut definition = encode(&pinned.def)?;
     definition["contentHash"] = Value::from(pinned.content_hash.as_str());
     Ok(definition)
@@ -358,7 +400,10 @@ impl Runner {
             let workflow = self.resolve(&instance)?;
             let def = &workflow.pinned.def;
             let progress = Progress {
-                phases: def.phases.clone(),
+                phases: match workflow.pinned.source.as_ref().map(|s| &s["phases"]) {
+                    Some(given) => given.clone(),
+                    None => encode(&def.phases)?,
+                },
                 transitions: def
                     .transitions
                     .iter()
@@ -426,6 +471,25 @@ impl Runner {
         id: &str,
         interview_id: &str,
         answers: &Map<String, Value>,
+        merge: bool,
+    ) -> Envelope {
+        self.envelope(
+            "record-answers",
+            self.try_record_answers(
+                id,
+                interview_id,
+                Some(&Value::Object(answers.clone())),
+                merge,
+            ),
+        )
+    }
+
+    /// [`Runner::record_answers`] for whatever a JavaScript caller passed.
+    pub(crate) fn record_answers_value(
+        &self,
+        id: &str,
+        interview_id: &str,
+        answers: Option<&Value>,
         merge: bool,
     ) -> Envelope {
         self.envelope(
@@ -546,9 +610,9 @@ impl Runner {
         self.link(id, Some(link))
     }
 
-    /// A recipe step may name no link, which the TypeScript runner records as
+    /// A host may name no link, which the TypeScript runner records as
     /// `null` with an empty payload.
-    fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
+    pub(crate) fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
         let outcome = self.mutate(id, |current| {
             let mut next = current.clone();
             next.links.push(link.cloned().unwrap_or(Value::Null));
@@ -798,7 +862,7 @@ impl Runner {
         };
         match found {
             Found::Host(evaluator) => Ok(evaluator(&context)),
-            Found::Core(name) => match run_built_in(name, &context) {
+            Found::Core(name) => match run_built_in(name, &Facts::of(&context)) {
                 Built::Verdict(verdict) => Ok(verdict),
                 Built::Broken(why) => Err(CoreError::command_failed(why)),
                 Built::Delegate(custom) => match self.find(workflow, &custom) {
@@ -1133,7 +1197,7 @@ impl Runner {
         &self,
         id: &str,
         interview_id: &str,
-        answers: &Map<String, Value>,
+        answers: Option<&Value>,
         merge: bool,
     ) -> Result<Outcome> {
         let current = self.store.get(id)?;
@@ -1157,6 +1221,7 @@ impl Runner {
         if def.is_system_owned(item_type) {
             return Err(system_owned(id, item_type));
         }
+        let answers = &object_keys(answers)?;
         validate_answers(interview, answers)?;
 
         let position = current
@@ -1215,20 +1280,13 @@ impl Runner {
     fn run_step(&self, id: &str, step: &RecipeStep) -> Envelope {
         match step {
             RecipeStep::Advance { to } => self.advance(id, to),
-            RecipeStep::AddItem { item_type, item } => {
-                self.add_item(id, item_type, item.as_ref().unwrap_or(&Value::Null))
-            }
+            RecipeStep::AddItem { item_type, item } => self.add_item(id, item_type, item),
             RecipeStep::UpdateItem {
                 item_type,
                 item_id,
                 patch,
-            } => self.update_item(
-                id,
-                item_type,
-                item_id,
-                patch.as_ref().unwrap_or(&Value::Null),
-            ),
-            RecipeStep::LinkItems { link } => self.link(id, link.as_ref()),
+            } => self.update_item(id, item_type, item_id, patch),
+            RecipeStep::LinkItems { link } => self.link_items(id, link),
             RecipeStep::RecordAnswers {
                 interview_id,
                 answers,
@@ -1408,7 +1466,7 @@ fn complete(
         },
         state_version: instance.state_version,
         def_hash: is_run.then(|| instance.def_hash.clone()),
-        cli_version: VERSION,
+        cli_version: version(),
         next_action_commands: next_actions.iter().map(|a| a.command.clone()).collect(),
         next_actions,
     }))

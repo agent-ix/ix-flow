@@ -10,9 +10,11 @@ use serde_json::Value;
 
 use crate::definition::GateMode;
 use crate::envelope::{Data, Envelope};
+use crate::error::node_message;
 use crate::instance::TargetRef;
+use crate::js::explain;
 use crate::json;
-use crate::runner::{AckInput, CreateInput, Runner, VERSION};
+use crate::runner::{AckInput, CreateInput, Runner};
 
 const USAGE: &str = "ix-flow
 
@@ -189,11 +191,16 @@ fn json_flag(args: &Args, key: &str, command: &str) -> Result<Value, CliError> {
     let label = format!("{command} --{key}");
     let text = match (args.value(key), args.value(&format!("{key}-file"))) {
         (Some(inline), _) => inline.to_owned(),
-        (None, Some(path)) => std::fs::read_to_string(path)
-            .map_err(|e| usage(format!("{label}-file could not be read: {e}")))?,
+        (None, Some(path)) => std::fs::read_to_string(path).map_err(|e| {
+            let why = node_message(&e, "open", std::path::Path::new(path));
+            usage(format!("{label}-file could not be read: {why}"))
+        })?,
         (None, None) => return Err(usage(format!("{command} requires --{key} or --{key}-file"))),
     };
-    json::parse_input(&text).map_err(|e| usage(format!("{label} is not valid JSON: {e}")))
+    json::parse_input(&text).map_err(|e| {
+        let why = explain("json", &text).unwrap_or_else(|| e.to_string());
+        usage(format!("{label} is not valid JSON: {why}"))
+    })
 }
 
 /// Exactly `N` positionals after the command.
@@ -299,7 +306,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<u8, CliError> {
     let args = parse(argv)?;
     let command = args.positionals.first().map(String::as_str);
     if args.has("version") || command == Some("version") {
-        say!(io.out, "{VERSION}");
+        say!(io.out, "{}", crate::runner::version());
         return Ok(0);
     }
     let (Some(command), false) = (command, args.has("help")) else {
@@ -459,7 +466,7 @@ fn process() -> u8 {
     let hidden = argv
         .first()
         .and_then(|command| command.to_str())
-        .and_then(|command| crate::host::run(command, &cwd));
+        .and_then(|command| crate::host::run(command, argv.get(1).map(OsString::as_os_str), &cwd));
     hidden.unwrap_or_else(|| {
         run(
             argv,

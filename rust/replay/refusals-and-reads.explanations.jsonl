@@ -13,9 +13,7 @@
 {"difference":"sha256:7d3fc63eafdf99e911ef1551a513bb12","reason":"run-existing-id-json file:flows/.lock: The native runner takes a writer lock; .lock is its file.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:2648bb65f2956d0cdd67b7344d0d3b17","reason":"run-invariants-module-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:f037c82e5ba30bee03fa03de60e3cf47","reason":"run-missing-skill-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
-{"difference":"sha256:11f31e301cd60db7360720e3641b07e0","reason":"run-schema-invalid stderr: Message text from a parsing or schema library differs; the error code is the same.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:3e34414eaa4ffb701c4bf7d83677a48a","reason":"run-schema-invalid-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
-{"difference":"sha256:ed41580ffe2370167862fa33d34f579a","reason":"run-schema-invalid-json stdout: Message text from a parsing or schema library differs; the error code is the same.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:dbcdfd522957cd8d9534c200039b8fc2","reason":"run-unknown-flow-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:a5814ccc148d06cddcb84ab05fb23d6e","reason":"run-unknown-gate-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:648aff23a7526fd99d876968d4668ed4","reason":"run-yaml-invalid stderr: Message text from a parsing or schema library differs; the error code is the same.","recorded_by":"ix-flow native port"}
@@ -26,7 +24,6 @@
 {"difference":"sha256:1c000c00761925a405358da52b26cc0e","reason":"status-traversal-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:4395934a0c652738297443e54779957e","reason":"status-traversal-json stdout: A run id that is not a single file name is refused (FR-023-AC-5).","recorded_by":"ix-flow native port"}
 {"difference":"sha256:1dbfb1a056c40d6fb29f99149e048fdb","reason":"update-missing-item-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
-{"difference":"sha256:98aee1db9d80aa3b086c20fe5c7b5b2e","reason":"usage-bad-json stderr: Message text from a parsing or schema library differs; the error code is the same.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:63bb93d68362a3d989ae9a2042521771","reason":"usage-extra-positional exit: Input the TypeScript accepted by accident is refused natively (docs/rust-port.md).","recorded_by":"ix-flow native port"}
 {"difference":"sha256:e1c0847f0fb1c8d9a6e1466ac3bba0f4","reason":"usage-extra-positional stderr: Input the TypeScript accepted by accident is refused natively (docs/rust-port.md).","recorded_by":"ix-flow native port"}
 {"difference":"sha256:ce21c983f228bf8cb6a2d515237831d8","reason":"usage-extra-positional stdout: Input the TypeScript accepted by accident is refused natively (docs/rust-port.md).","recorded_by":"ix-flow native port"}

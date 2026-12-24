@@ -4,7 +4,6 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::definition::Phase;
 use crate::event::{ChainVerification, Event};
 use crate::instance::{Gate, Instance, Summary};
 use crate::json;
@@ -72,8 +71,8 @@ pub struct Progress {
     /// The run.
     #[serde(flatten)]
     pub instance: Instance,
-    /// Phases of the pinned definition.
-    pub phases: Vec<Phase>,
+    /// Phases of the pinned definition, as they were given.
+    pub phases: Value,
     /// Transitions of the pinned definition.
     pub transitions: Vec<Edge>,
 }

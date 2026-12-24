@@ -117,3 +117,20 @@ impl CoreError {
         )
     }
 }
+
+/// An operating-system failure in the words Node uses for it.
+pub(crate) fn node_message(error: &std::io::Error, call: &str, path: &std::path::Path) -> String {
+    use std::io::ErrorKind;
+    let (code, what) = match error.kind() {
+        ErrorKind::NotFound => ("ENOENT", "no such file or directory"),
+        ErrorKind::PermissionDenied => ("EACCES", "permission denied"),
+        ErrorKind::AlreadyExists => ("EEXIST", "file already exists"),
+        ErrorKind::NotADirectory => ("ENOTDIR", "not a directory"),
+        // Node reads through the descriptor, so it names no path here.
+        ErrorKind::IsADirectory => {
+            return "EISDIR: illegal operation on a directory, read".to_owned()
+        }
+        _ => return error.to_string(),
+    };
+    format!("{code}: {what}, {call} '{}'", path.display())
+}
