@@ -151,8 +151,8 @@ As in the TypeScript runner:
 - A change to a run file whose stored `id` is not its file name is read from and
   written to the run that `id` names.
 - A run file is not checked against a schema. A missing or wrong-typed field
-  reads as absent, or the command that uses it fails with `command_failed`, and
-  what a command does not touch is written back as it was.
+  reads as absent, or the command that uses it fails, and what a command does
+  not touch is written back as it was.
 - `index.json` lists such a file with the fields it has; a file without an `id`
   collates as `undefined`. When an entry other than the first by file name has
   no string `id`, a write saves its run and then fails, leaving the index as it

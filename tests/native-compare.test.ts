@@ -454,7 +454,7 @@ test("the ./host runner answers every method as the released one does", async ()
   native.results.forEach((result: { cli_version?: string }, index: number) => {
     const { cli_version, ...answer } = result;
     const { cli_version: released, ...expected } = old.results[index];
-    expect(answer, `call ${index}`).toEqual(expected);
+    expect(unshaped(answer), `call ${index}`).toEqual(unshaped(expected));
     expect(cli_version, `call ${index}`).toBe(released && packageVersion());
   });
   expect(native.file).toEqual(old.file);
@@ -605,9 +605,21 @@ function releasedRun(): ReturnType<typeof JSON.parse> {
   };
 }
 
+/**
+ * The words for a stored run that is not shaped as one: JavaScript's from the
+ * released runner, the native runner's own from this one. The code, and what
+ * the failure leaves, must not differ.
+ */
+const UNSHAPED =
+  /(\\?"message\\?": ?\\?")(?:Cannot read properties of (?:undefined|null) \(reading '\w+'\)|Cannot convert undefined or null to object|[\w.]+ is not iterable|the run file holds no object (?:where one is needed|to read '\w+' from)|'\w+' in the run file is not a list)/g;
+
+const unshaped = <T>(answers: T): T =>
+  JSON.parse(JSON.stringify(answers).replace(UNSHAPED, "$1<why>"));
+
 /** Masks what differs between two writes of the same change. */
 const masked = (text: string) =>
   text
+    .replace(UNSHAPED, "$1<why>")
     // The words of a failure differ; its code and what it leaves must not.
     .replace(
       /("code": "command_failed",\s*"message": )"(?:\\.|[^"\\])*"/g,
@@ -907,7 +919,10 @@ test("a ./host store that holds no run fails as the released one does", async ()
     const old = await answers(
       TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
     );
-    expect(await answers(WorkflowCommandRunner), String(missing)).toEqual(old);
+    expect(
+      unshaped(await answers(WorkflowCommandRunner)),
+      String(missing),
+    ).toEqual(unshaped(old));
   }
 }, 120_000);
 
@@ -986,9 +1001,9 @@ test("a ./host store that loses a run after a write fails as the released one do
       );
       expect(old.ok, name).toBe(false);
       expect(
-        await answer(WorkflowCommandRunner),
+        unshaped(await answer(WorkflowCommandRunner)),
         `${name} ${String(missing)}`,
-      ).toEqual(old);
+      ).toEqual(unshaped(old));
     }
 }, 120_000);
 
