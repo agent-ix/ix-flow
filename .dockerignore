@@ -2,3 +2,6 @@
 .git
 .pnpm-store
 node_modules
+rust/target
+native
+dist

@@ -79,6 +79,10 @@ fn io_error(path: &Path, error: &std::io::Error) -> CoreError {
     CoreError::command_failed(node_message(error, "open", path))
 }
 
+fn make_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).map_err(|e| CoreError::command_failed(node_message(&e, "mkdir", path)))
+}
+
 /// Refuses a run id that would name a file outside `instances/`.
 #[implements("FR-023-AC-5")]
 pub fn check_id(id: &str) -> Result<()> {
@@ -105,7 +109,7 @@ impl Store {
     /// Takes the writer lock. It is released when the file is dropped.
     #[implements("FR-021-AC-1", "FR-023-AC-8")]
     fn lock(&self) -> Result<fs::File> {
-        fs::create_dir_all(&self.root).map_err(|e| io_error(&self.root, &e))?;
+        make_dir(&self.root)?;
         let path = self.root.join(".lock");
         let file = fs::OpenOptions::new()
             .create(true)
@@ -162,7 +166,7 @@ impl Store {
     /// Writes a new run; an existing id is refused.
     #[implements("FR-021-AC-2")]
     pub fn create(&self, instance: &Instance) -> Result<()> {
-        check_id(&instance.id)?;
+        self.maybe_get(&instance.id)?;
         let _lock = self.lock()?;
         if let Some(existing) = self.maybe_get(&instance.id)? {
             return Err(conflict(&instance.id, 0, existing.state_version));
@@ -181,7 +185,7 @@ impl Store {
         mut next: Instance,
         expected: u64,
     ) -> Result<()> {
-        check_id(id)?;
+        self.maybe_get(id)?;
         let _lock = self.lock()?;
         let current = self.get(id)?;
         if current.state_version != expected {
@@ -255,7 +259,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let value = serde_json::to_value(value)
         .map_err(|e| CoreError::command_failed(format!("{}: {e}", path.display())))?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+        make_dir(parent)?;
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(
@@ -268,12 +272,19 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // Node names the temporary file when the write fails, and both names when
+    // the rename does.
     let written = options
         .open(&tmp)
         .and_then(|mut file| file.write_all(format!("{}\n", json::pretty(&value)).as_bytes()))
-        .and_then(|()| fs::rename(&tmp, path));
-    written.map_err(|e| {
+        .map_err(|e| io_error(&tmp, &e))
+        .and_then(|()| {
+            fs::rename(&tmp, path).map_err(|e| {
+                let from = node_message(&e, "rename", &tmp);
+                CoreError::command_failed(format!("{from} -> '{}'", path.display()))
+            })
+        });
+    written.inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
-        io_error(path, &e)
     })
 }

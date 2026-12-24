@@ -38,11 +38,16 @@ async function settle(path) {
   await new Promise((done) => setTimeout(done, 0));
 }
 
-/** What the TypeScript runner's parser says about `text`, or null. */
+/**
+ * What the TypeScript runner's parser says about `text`, or null. The `yaml`
+ * library is only the one the package names: a bare import would take whatever
+ * the working directory holds.
+ */
 async function explain({ kind, text }) {
   let parse = JSON.parse;
   if (kind === "yaml") {
-    const yaml = await import(process.env.IX_FLOW_YAML ?? "yaml");
+    if (!process.env.IX_FLOW_YAML) return null;
+    const yaml = await import(process.env.IX_FLOW_YAML);
     parse = yaml.parse ?? yaml.default.parse;
   }
   try {

@@ -16,7 +16,7 @@ name = "ix-flow"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["now", "std"] }
 indexmap = { version = "2", features = ["serde"] }
 icu_collator = "2"
 icu_locale_core = "2"

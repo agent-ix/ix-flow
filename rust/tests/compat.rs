@@ -277,3 +277,20 @@ fn the_plugin_files_are_present_and_each_host_gets_its_hooks() {
         assert!(repo().join(definition).is_file(), "{definition}");
     }
 }
+
+#[trace("FR-023-AC-13")]
+#[test]
+fn publishing_builds_every_platform_it_then_requires() {
+    let package = fs::read_to_string(repo().join("package.json")).expect("package.json");
+    let package: Value = serde_json::from_str(&package).expect("JSON");
+    let publish = package["scripts"]["prepublishOnly"]
+        .as_str()
+        .unwrap_or_default();
+    let at = |script: &str| publish.find(script);
+    assert!(at("build:platforms") < at("check:binaries"), "{publish}");
+    assert!(at("build:platforms").is_some(), "{publish}");
+
+    // A link against the macOS SDK would stop a Linux host building darwin.
+    let lock = fs::read_to_string(repo().join("rust/Cargo.lock")).expect("Cargo.lock");
+    assert!(!lock.contains("core-foundation-sys"));
+}

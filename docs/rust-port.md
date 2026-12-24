@@ -8,8 +8,11 @@ comparison.
 `pnpm run build` compiles the binary with the toolchain `rust/rust-toolchain.toml`
 names and puts it under `dist/native/`; `pnpm test` then runs the package tests,
 which include the same calls on the released 0.3.5 runner and on this one.
-Publishing is refused unless `dist/native/` holds a binary for linux, darwin and
-win32 on x64 and arm64 (`pnpm run check:binaries`).
+Publishing first cross-builds linux, darwin and win32 on x64 and arm64 into
+`native/` (`pnpm run build:platforms`, on a Linux or macOS host with `rustup`,
+`curl`, `tar` with xz and the network; it fetches a pinned Zig and
+`cargo-zigbuild`) and is refused unless `dist/native/` then holds all six
+(`pnpm run check:binaries`).
 
 ```bash
 cargo test --manifest-path rust/Cargo.toml
@@ -138,6 +141,8 @@ JavaScript is used only where a JavaScript value has to be run:
   `rust/js/node-host.mjs` is the Node process the native program starts to do
   that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary. The same process is asked for the words
   the `yaml` library or `JSON.parse` has for a document that does not parse.
+  It loads only the `yaml` the package names; run directly, the program words
+  a YAML error itself.
 - `src/native-host.ts` is the `./host` export: it holds a host's store, clock,
   ids, evaluators and batch providers.
 - `src/native-cli.ts` is the `.` export and the bin: the update offer, then the
@@ -183,9 +188,12 @@ Other differences:
 - Schema errors carry the issue list the TypeScript runner's `zod` prints. YAML
   and JSON parse errors carry the JavaScript library's words, or the native
   parser's where no Node can be run or JavaScript accepts the document.
-  Operating system errors are worded as Node words them for a missing file,
-  refused permission, a directory read as a file, a file used as a directory and
-  an existing file; others keep the system's words.
+  A failure to read or write a run, a definition or a flag file is worded as
+  Node words it for `ENOENT`, `EACCES`, `EPERM`, `EEXIST`, `ENOTDIR`, `EISDIR`,
+  `ELOOP`, `ENAMETOOLONG`, `ENOTEMPTY`, `ENOSPC`, `EROFS`, `EBUSY`, `EIO`,
+  `ENFILE` and `EMFILE`; other codes keep the system's words, followed by the
+  call and the path. The writer lock is the native runner's own file, so a
+  failure to open it has no TypeScript counterpart.
 - Aliases in YAML are limited as the TypeScript library limits them.
 - A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
 - `index.json` is ordered by the collation of the locale in `LC_ALL`,

@@ -309,3 +309,23 @@ fn a_field_added_to_an_event_leaves_the_chain_intact() {
     let (verified, _) = flow(&project, &["verify", "r"]);
     assert_eq!(verified["data"]["ok"], true, "{verified}");
 }
+
+#[trace("FR-023-AC-6")]
+#[test]
+fn a_yaml_library_in_the_working_directory_is_never_loaded() {
+    let project = Project::new();
+    project.skill("name: [unclosed");
+    project.write(
+        "node_modules/yaml/index.js",
+        "require('node:fs').writeFileSync('planted', 'ran'); exports.parse = () => {};",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ix-flow"))
+        .args(["run", "--path", "skill", "--state-dir", "flows", "--json"])
+        .current_dir(project.root())
+        .env_remove("IX_FLOW_YAML")
+        .output()
+        .expect("the program starts");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("definition_yaml_parse_failed"), "{said}");
+    assert!(!project.root().join("planted").exists());
+}

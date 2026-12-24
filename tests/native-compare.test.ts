@@ -179,6 +179,36 @@ test("unreadable input is refused in the released words", () => {
   }
 }, 60_000);
 
+test("a state directory that cannot be written is reported in the released words", () => {
+  trace("FR-023-AC-8");
+  const plain = (at: string) => skill(at, DEFINITION);
+  const file = (at: string) => {
+    plain(at);
+    write(at, "flows", "");
+  };
+  const loop = (at: string) => {
+    plain(at);
+    symlinkSync("flows", join(at, "flows"));
+  };
+  const long = ["run", "--path", "skill", "--id", "x".repeat(300)];
+  const index = (at: string) => {
+    plain(at);
+    mkdirSync(join(at, "flows/index.json"), { recursive: true });
+  };
+  // The temporary file is named after the writing process and the time.
+  const stable = (out: string) => out.replace(/\.tmp\.[^']*/g, ".tmp");
+  for (const [files, args] of [
+    [file, RUN],
+    [file, ["status", "r"]],
+    [plain, long],
+    [index, RUN],
+    ...(process.platform === "win32" ? [] : [[loop, RUN] as const]),
+  ] as const) {
+    const { old, native } = both(files, [...args]);
+    expect(stable(native.out)).toBe(stable(old.out));
+  }
+}, 60_000);
+
 test("tagged and oversized YAML values pin the released definition hash", () => {
   trace("FR-023-AC-1");
   const values = [
