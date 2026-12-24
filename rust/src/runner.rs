@@ -1513,7 +1513,7 @@ fn complete(
         recipe_steps: outcome.recipe_steps,
         interview_followups: outcome.interview_followups,
         current_phase: run.map(|r| r.phase.clone()),
-        transitions_available: is_run.then(Vec::new),
+        transitions_available: run.filter(|_| is_run).map(|_| Vec::new()),
         open_gates: if is_run {
             instance.open_gates.clone().unwrap_or_default()
         } else {

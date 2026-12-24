@@ -6,6 +6,7 @@
 //! reserved key, and [`crate::json`] writes that object as the array.
 
 use indexmap::IndexMap;
+use ix_trace_rs::implements;
 use serde_json::{json, Map, Value};
 
 use crate::definition::GateMode;
@@ -46,6 +47,7 @@ fn strings(names: &[&str]) -> Value {
 
 /// Replaces every array that stands where a run file holds an object, and
 /// checks the two maps whose values the run type leaves open.
+#[implements("FR-012-AC-1")]
 pub(crate) fn read_run(run: &mut Value) -> Result<(), String> {
     if run.is_array() {
         let mut fields = strings(&[

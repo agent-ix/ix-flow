@@ -601,7 +601,7 @@ const GATED =
   "itemSchemas: { t: {} }\n";
 
 /** A run of `GATED` with its gate open, as the released runner writes it. */
-function releasedRun(): Record<string, any> {
+function releasedRun(): ReturnType<typeof JSON.parse> {
   const cwd = directory();
   skill(cwd, GATED);
   command("released", cwd, [...RUN, "--target", "a.md"]);

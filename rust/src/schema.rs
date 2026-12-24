@@ -675,6 +675,7 @@ fn definition(issues: &mut Issues, value: &Value) {
 
 /// Removes the `__proto__` entry of every record of a definition, as `zod`
 /// leaves it out of what it parses: it is neither checked, run nor hashed.
+#[implements("FR-014-AC-1")]
 pub(crate) fn drop_proto_entries(value: &mut Value) {
     let drop = |record: Option<&mut Value>| {
         if let Some(Value::Object(map)) = record {
