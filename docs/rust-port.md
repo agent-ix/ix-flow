@@ -19,28 +19,32 @@ IX_FLOW_TS=/path/to/ix-flow cargo test --manifest-path rust/Cargo.toml -- --incl
 ## Old against new
 
 The corpora in `rust/replay/` are replayed with `quoin reconcile` (in quoin
-builds that include agent-ix/quoin#1419), the TypeScript runner 0.3.5 on `PATH` as the old program and
+builds that include agent-ix/quoin#1425, for its masks), the TypeScript runner 0.3.5 on `PATH` as the old program and
 `rust/target/debug/ix-flow` as the new one:
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml
 quoin reconcile --request "$PWD/rust/replay/refusals-and-reads.request.json"
 quoin reconcile --request "$PWD/rust/replay/writes.request.json"
+quoin reconcile --request "$PWD/rust/replay/injected.request.json"
 ```
 
 - `refusals-and-reads`: 78 cases of reads, refusals and boundary inputs. It
   passes; every difference is a decided one, recorded beside it.
-- `writes`: 13 cases around commands that change a run. It fails with 12 run
-  files unexplained, one per case:
-  - in 9 both runners change the run, and the two files differ only in fresh
-    values (event ids, timestamps, hashes and the scratch directory), read by
-    hand. The tool cannot explain such a difference, because its identity
-    covers those values;
-  - in 3 the TypeScript runner writes and the native runner refuses: a
-    duplicate JSON key, a link that is not an object, and a duplicate phase
-    name. These are decided differences, listed under "Differences decided".
+- `writes`: 23 cases around commands that change a run, in human and `--json`
+  form. It passes. The request masks the values each run generates, in the run
+  files and envelopes: event ids, event timestamps and hashes,
+  `acknowledgedAt` and `answeredAt`. Quoin itself replaces the scratch
+  directory. Gate tokens and every other value are compared as written. The 33
+  differences are explained: the writer lock file, and 3 decided refusals where
+  the TypeScript runner writes and the native runner does not (a duplicate JSON
+  key, a link that is not an object, a duplicate phase name).
+- `injected`: a control that must fail. It gives the native runner an extra
+  `--note` on `ack`, and the replay names the run files and the envelope.
 
-  The thirteenth case, an `advance` held at an open gate, writes nothing.
+A mask does not check that a new event hash is the hash of its event. The
+ignored test `typescript_reads_what_the_native_runner_writes` has the
+TypeScript runner verify a chain the native runner wrote.
 
 Trace carry-over compares `quoin matrix --json` of revision `569900e` with that
 of a copy of this repository without `src/`, `bin/` and the TypeScript tests,
