@@ -1,0 +1,12 @@
+{
+  "instances": [
+    {
+      "id": "ts-scalars",
+      "name": "w",
+      "defName": "w",
+      "defVersion": "1",
+      "phase": "open",
+      "stateVersion": 1
+    }
+  ]
+}

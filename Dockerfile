@@ -1,10 +1,21 @@
 FROM node:24.12-slim
 
 ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME:$PATH"
+ENV RUSTUP_HOME="/usr/local/rustup"
+ENV CARGO_HOME="/usr/local/cargo"
+ENV PATH="$PNPM_HOME:$CARGO_HOME/bin:$PATH"
 ENV NPM_CONFIG_STORE_DIR=/tmp/pnpm-store
 # Enable pnpm via corepack which is preferred for Node 22+
 RUN corepack enable
+
+# `pnpm test` compiles the native runner: it needs the toolchain
+# rust/rust-toolchain.toml names, a linker, and certificates for cargo.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates gcc libc6-dev \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=rust:1.98.1-bookworm /usr/local/rustup /usr/local/rustup
+COPY --from=rust:1.98.1-bookworm /usr/local/cargo /usr/local/cargo
+RUN rustup component add clippy rustfmt
 
 WORKDIR /app
 

@@ -1,0 +1,9 @@
+{
+  "stage": "ix-flow-native-runner",
+  "explanations": ["refusals-and-reads.explanations.jsonl"],
+  "replay": {
+    "corpus": "refusals-and-reads.jsonl",
+    "old": { "program": "ix-flow" },
+    "new": { "program": "../target/debug/ix-flow" }
+  }
+}

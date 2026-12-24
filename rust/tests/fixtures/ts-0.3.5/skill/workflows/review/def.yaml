@@ -1,0 +1,26 @@
+name: review
+version: 1.0.0
+description: "Unicode é \u2028 and a tab\t"
+initialPhase: intake
+phases:
+  - { name: intake, hint: "start here" }
+  - { name: review }
+  - { name: done, terminal: true }
+transitions:
+  - { from: intake, to: review, invariants: ["interview.complete:scope", "acyclic"] }
+  - { from: review, to: done, defaultGate: hitl }
+itemSchemas:
+  scope: {}
+  note: { weight: 1.5, big: 1.0e+21, "10": a, "9": b }
+interviews:
+  scope:
+    itemType: scope
+    questions:
+      - { key: title, prompt: "Title?", type: text, required: true }
+      - { key: count, prompt: "How many?", type: int, required: false, followUpIf: empty }
+      - { key: tags, prompt: "Tags?", type: "list<text>", required: false, minItems: 1 }
+recipes:
+  close:
+    steps:
+      - { command: add-item, type: note, item: { id: r1 } }
+      - { command: advance, to: done }

@@ -1,0 +1,134 @@
+{
+  "id": "ts-auto",
+  "defName": "review",
+  "defVersion": "1.0.0",
+  "defHash": "e8f4387323595d45481bf7b822f6715745ff9a1f679d471b538d65383acc1527",
+  "writerVersion": "0.1.0",
+  "name": "review",
+  "targets": [],
+  "phase": "done",
+  "gateConfig": {
+    "intake->review": "full-auto",
+    "review->done": "full-auto"
+  },
+  "openGates": [],
+  "satisfiedGates": [],
+  "items": {
+    "scope": [
+      {
+        "title": "t",
+        "id": "scope",
+        "interviewId": "scope",
+        "answeredAt": "2026-12-23T23:54:51.959Z"
+      }
+    ],
+    "note": [
+      {
+        "id": "r1"
+      }
+    ]
+  },
+  "links": [],
+  "artifacts": [],
+  "openQuestions": [],
+  "events": [
+    {
+      "id": "evt_087a250d-5990-46c7-85b2-64a4bccc7a1d",
+      "ts": "2026-12-23T23:54:51.766Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "workflow.created",
+      "payload": {
+        "definitionName": "review"
+      },
+      "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "02297300448d302432a0cfd7b2a853a87bb016f529fbaec2c45f27495b9fff7a"
+    },
+    {
+      "id": "evt_9fccf934-0040-4072-9689-220bd7148915",
+      "ts": "2026-12-23T23:54:51.959Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "interview.answers_recorded",
+      "payload": {
+        "interviewId": "scope",
+        "itemType": "scope",
+        "itemId": "scope",
+        "merge": false
+      },
+      "prevHash": "02297300448d302432a0cfd7b2a853a87bb016f529fbaec2c45f27495b9fff7a",
+      "hash": "52c62fa8b8d8b150952392d0071e2db10e4c23313c58feb8eb0264875ea6ff60"
+    },
+    {
+      "id": "evt_e51856d0-f9ee-488d-b4a0-55e3ecfd9b61",
+      "ts": "2026-12-23T23:54:52.151Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "phase.advanced",
+      "payload": {
+        "from": "intake",
+        "to": "review"
+      },
+      "prevHash": "52c62fa8b8d8b150952392d0071e2db10e4c23313c58feb8eb0264875ea6ff60",
+      "hash": "4a77e4e57c287c687feb863de477a05968cc7c74dbd95e48add01f5767b25f4c"
+    },
+    {
+      "id": "evt_7623bde5-6835-45e6-b9a4-84d5838eca2a",
+      "ts": "2026-12-23T23:54:52.350Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "item.added",
+      "payload": {
+        "type": "note",
+        "itemId": "r1"
+      },
+      "prevHash": "4a77e4e57c287c687feb863de477a05968cc7c74dbd95e48add01f5767b25f4c",
+      "hash": "560c03e0329c4e9b4fd363c2bf72af18b60020a52d43f4c18c8127bfdbaadc96"
+    },
+    {
+      "id": "evt_e81091e3-5f78-4786-8581-5c37855e2fde",
+      "ts": "2026-12-23T23:54:52.364Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "gate.auto_acked",
+      "payload": {
+        "transitionKey": "review->done",
+        "from": "review",
+        "to": "done",
+        "defaultGate": "hitl"
+      },
+      "prevHash": "560c03e0329c4e9b4fd363c2bf72af18b60020a52d43f4c18c8127bfdbaadc96",
+      "hash": "fab817dca823cbeb5e7dbf3d3daab14f505b9b67c0e315d285d0a0a9105d6382"
+    },
+    {
+      "id": "evt_9cd5c8d8-2fee-45e0-bc20-0722e1c8721a",
+      "ts": "2026-12-23T23:54:52.364Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "phase.advanced",
+      "payload": {
+        "from": "review",
+        "to": "done"
+      },
+      "prevHash": "fab817dca823cbeb5e7dbf3d3daab14f505b9b67c0e315d285d0a0a9105d6382",
+      "hash": "54738530643125f65bb5770776f0df84c3becee02c136a2a401a4b09281aebe7"
+    }
+  ],
+  "stateVersion": 4,
+  "skillPath": {
+    "relative": "skill",
+    "absolute": "/nonexistent/skill"
+  }
+}

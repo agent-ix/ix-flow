@@ -52,6 +52,9 @@ importers:
       eslint-plugin-prettier:
         specifier: 5.5.6
         version: 5.5.6(eslint@10.4.1)(prettier@3.8.3)
+      ix-flow-0.3.5:
+        specifier: npm:@agent-ix/ix-flow@0.3.5
+        version: '@agent-ix/ix-flow@0.3.5'
       pnpm:
         specifier: 10.33.4
         version: 10.33.4
@@ -78,6 +81,10 @@ packages:
 
   '@agent-ix/ix-cli-core@0.12.0':
     resolution: {integrity: sha512-6nu7twhNUIT6u+/Q8bhQ2doArdGxIsNK5r2pkV6jjcMMUpSKu+BNhnRd23QF1u6KUEbDEjQcffoYHDalijUWfA==}
+
+  '@agent-ix/ix-flow@0.3.5':
+    resolution: {integrity: sha512-qOOpY98f5C9o4jTBw+9lDFkIXQU+/cTc22X/jA6dUKrOIz3bo9kz6CaCn8/h1zostixBan27uGMqI6uQihad+Q==}
+    hasBin: true
 
   '@agent-ix/ix-trace-ts@0.1.1':
     resolution: {integrity: sha512-gSu/QgfiXLtIbg0eTrWO/zlLxq3KvhGuSgXElxPB/39M+BBhUaJNF1e0bpIdwBUdusjEsTp3mVsu5Ny6yI+9sg==}
@@ -1709,6 +1716,18 @@ snapshots:
       '@oclif/core': 4.14.0
       age-encryption: 0.3.1
       react: 19.2.8
+      yaml: 2.9.0
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@types/react'
+      - bufferutil
+      - react-devtools-core
+      - utf-8-validate
+
+  '@agent-ix/ix-flow@0.3.5':
+    dependencies:
+      '@agent-ix/ix-cli-core': 0.12.0
+      cross-spawn: 7.1.2
       yaml: 2.9.0
       zod: 4.6.7
     transitivePeerDependencies:

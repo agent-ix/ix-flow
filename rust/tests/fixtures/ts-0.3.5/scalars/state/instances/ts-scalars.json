@@ -1,0 +1,62 @@
+{
+  "id": "ts-scalars",
+  "defName": "w",
+  "defVersion": "1",
+  "defHash": "c453b31b20abd5b8243de9e1eb13f417a2d9d3717c650e37b8d0be10c102b01d",
+  "writerVersion": "0.1.0",
+  "name": "w",
+  "targets": [],
+  "phase": "open",
+  "gateConfig": {
+    "open->closed": "auto"
+  },
+  "openGates": [],
+  "satisfiedGates": [],
+  "items": {
+    "note": [
+      {
+        "id": "n",
+        "code": 7
+      }
+    ]
+  },
+  "links": [],
+  "artifacts": [],
+  "openQuestions": [],
+  "events": [
+    {
+      "id": "evt_83b6f1a4-1301-4f18-8987-de71734dbb85",
+      "ts": "2026-12-24T00:38:26.174Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "workflow.created",
+      "payload": {
+        "definitionName": "w"
+      },
+      "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "f7b417ab15b0672135ab6dc0dc1635591e1f7c1826e0c048d1ec5e4ac56b5cc8"
+    },
+    {
+      "id": "evt_7e68fae0-d2ad-46b1-91d9-68424ba38128",
+      "ts": "2026-12-24T00:38:26.419Z",
+      "actor": {
+        "kind": "agent",
+        "id": "ix-flow"
+      },
+      "kind": "item.added",
+      "payload": {
+        "type": "note",
+        "itemId": "n"
+      },
+      "prevHash": "f7b417ab15b0672135ab6dc0dc1635591e1f7c1826e0c048d1ec5e4ac56b5cc8",
+      "hash": "a85206db06f6aaa8adba47d2e205092f8fa1eeefbc363232fda4bf4924ca41a0"
+    }
+  ],
+  "stateVersion": 1,
+  "skillPath": {
+    "relative": "skill",
+    "absolute": "/nonexistent/skill"
+  }
+}
