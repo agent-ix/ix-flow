@@ -1,8 +1,9 @@
 # Native runner: interface record
 
 Frozen source: revision `569900e` (package version 0.3.5). The Rust runner in
-`rust/` is compared against this revision. The TypeScript stays the published
-package until that comparison passes.
+`rust/` is compared against this revision. The npm package runs the native
+runner; the TypeScript runner stays in `src/` as the reference of that
+comparison.
 
 ```bash
 cargo test --manifest-path rust/Cargo.toml
@@ -35,10 +36,9 @@ quoin reconcile --request "$PWD/rust/replay/injected.request.json"
   form. It passes. The request masks the values each run generates, in the run
   files and envelopes: event ids, event timestamps and hashes,
   `acknowledgedAt` and `answeredAt`. Quoin itself replaces the scratch
-  directory. Gate tokens and every other value are compared as written. The 33
-  differences are explained: the writer lock file, and 3 decided refusals where
-  the TypeScript runner writes and the native runner does not (a duplicate JSON
-  key, a link that is not an object, a duplicate phase name).
+  directory. Gate tokens and every other value are compared as written. The 25
+  differences are explained: the writer lock file, and the refusal of a
+  duplicate JSON key, which the TypeScript runner writes (FR-023-AC-4).
 - `injected`: a control that must fail. It gives the native runner an extra
   `--note` on `ack`, and the replay names the run files and the envelope.
 
@@ -123,76 +123,60 @@ guidance text, the no-event result of an unchanged `record-answers`.
 
 ## Differences decided
 
-`scripts/invariants.js` is an ECMAScript module that the TypeScript runner
-imports into its own process. A native program cannot do that. A skill that
-carries it fails with `skill_script_unsupported`; the external provider of
-FR-022 is the supported form. This is a gap against FR-015-AC-2 and the last
-sentence of the second paragraph of FR-022.
+## The JavaScript parts
 
-Input the frozen source accepted by accident and the native runner refuses:
+JavaScript is used only where a JavaScript value has to be run:
 
-- unknown flags, a value flag without a value, unexpected positionals, an empty
-  `--id` or `--reviewer`;
-- a run id that is empty, `.`, `..` or holds a path separator (the old runner
-  wrote outside the state directory);
-- JSON input with duplicate keys, a `__proto__` key (left out of the event
-  hash), a number above 2^53 in magnitude, or nesting deeper than 64;
-- a `link-items` link that is not an object;
-- a recipe step without its `item`, `patch` or `link`;
-- duplicate phase names, duplicate transitions, duplicate workflow names in one
-  skill;
-- `SKILL.md` fences that are not a whole `---` line;
-- invariant names that only match an object prototype member, such as
-  `constructor`;
-- `custom_invariant:interview.complete` (unbounded recursion);
-- in `SKILL.md` and `def.yaml`: YAML tags other than `!!str`, `!!seq` and
-  `!!map` (the bare `!` is read as TypeScript reads it), two keys that spell
-  the same JavaScript key, `.inf`, `.nan`, or a document that expands past
-  100000 values;
-- an array where a definition, provider declaration, provider result or run
-  file needs an object;
+- `rust/js/invariants.mjs` imports a skill's `scripts/invariants.js`, composes
+  the evaluators (caller, then built-in, then skill) and calls them;
+  `rust/js/node-host.mjs` is the Node process the native program starts to do
+  that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary.
+- `src/native-host.ts` is the `./host` export: it holds a host's store, clock,
+  ids, evaluators and batch providers.
+- `src/native-cli.ts` is the `.` export and the bin: the update offer, then the
+  native program.
+- `src/binary.ts` finds `dist/native/<platform>-<arch>/`. `IX_FLOW_BINARY`
+  overrides it.
+
+The native program has three commands for the package, which read JSON on
+stdin: `__host` (one method of `WorkflowCommandRunner`), `__invariant` (one
+built-in condition) and `__commit` (the TypeScript store's version check and
+write, under the writer lock).
+
+## Differences decided
+
+One difference in concurrency remains. A released 0.3.5 `ix-flow` takes no lock,
+so a write by it that overlaps another write can be lost although both report
+success. The TypeScript store of this package writes through `__commit`.
+
+A promise returned by an evaluator holds the gate. The TypeScript runner reads
+it as a pass.
+
+Input the native runner refuses because a criterion requires it:
+
+| Refused                                                                                                                                       | Criterion                |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| unknown flags, a value flag without a value (an empty `--id` or `--reviewer` included), unexpected positionals                                | FR-023-AC-4              |
+| JSON input with duplicate keys, a `__proto__` key (left out of the event hash), a number above 2^53 in magnitude, or nesting deeper than 2000 | FR-023-AC-4              |
+| a run id that is empty, `.`, `..` or holds a path separator                                                                                   | FR-023-AC-5              |
+| artifact targets or sources that leave their root through a symlink                                                                           | FR-010-AC-4              |
+| an array where a definition or a provider declaration or result needs an object                                                               | FR-014-AC-4, FR-022-AC-6 |
+
+Refusals of unsafe input that no criterion requires, kept until the owner
+decides:
+
 - a run file whose stored `id` is not its file name (`instance_id_invalid`);
-  the old runner wrote the change into the run the `id` named;
-- artifact targets or sources that leave their root through a symlink, and
-  templates that are not UTF-8.
-
-YAML that the TypeScript runner loads and the native runner refuses. A run
-TypeScript created from such a skill cannot be advanced natively:
-
-- a tab straight after the colon of a key;
-- a surrogate pair written as two `\u` escapes in a quoted string;
-- a sequence or mapping used as a key;
-- nesting deeper than 64 levels.
-
-Not replaced:
-
-- The JavaScript exports `.` and `./host` of the npm package, including
-  `WorkflowCommandRunner`, host seeding of system-owned items and plugin
-  registration. A JavaScript host still needs the TypeScript package, and a
-  command-line comparison does not cover these exports.
-
-Runs the native runner cannot read:
-
-- The TypeScript runner stores a lone UTF-16 surrogate (`\ud800`) and nesting
-  of any depth in item values. The native runner fails every command on such a
-  run with `workflow_command_failed`, naming the file. The file is not changed
-  and keeps its `index.json` entry. A comparison has to read each existing run
-  with both runners to find them.
-
-Using both runners on one state directory:
-
-- Only native writers take the lock. Writes that overlap between a native and a
-  TypeScript writer, or between two TypeScript writers, can be lost although
-  both report success.
+  the TypeScript runner writes the change into the run the `id` names;
+- an array where a run file needs an object;
+- a `__proto__` key in `SKILL.md` or `def.yaml`.
 
 Other differences:
 
-- No update offer at start-up.
-- `index.json` is ordered by byte order of the id, not by locale collation, and
-  an unreadable run file does not fail the command.
-- A run file with fields outside the schema is refused.
-- `resume` prints its guidance only when the status was read.
-- Message text that came from the YAML, schema, JSON or operating system
+- Message text that comes from the YAML, schema, JSON or operating system
   library differs. Error codes are the same.
-- The Rust library has no in-process JavaScript plugin registry; a host
-  registers parsed workflows directly.
+- Aliases in YAML are limited as the TypeScript library limits them.
+- A lone surrogate is kept in stored JSON and reads as U+FFFD in human output.
+- `index.json` is ordered by the collation of the locale in `LC_ALL`,
+  `LC_MESSAGES` or `LANG`.
+- The Rust library has no in-process JavaScript plugin registry; a JavaScript
+  host uses `./host`.

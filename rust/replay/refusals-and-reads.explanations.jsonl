@@ -11,9 +11,7 @@
 {"difference":"sha256:1331d0a6444d22ee3c03e5bc370fd7d4","reason":"run-existing-id file:flows/.lock: The native runner takes a writer lock; .lock is its file.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:8e13c4bbd45f0090347b8d4e3533e393","reason":"run-existing-id-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:7d3fc63eafdf99e911ef1551a513bb12","reason":"run-existing-id-json file:flows/.lock: The native runner takes a writer lock; .lock is its file.","recorded_by":"ix-flow native port"}
-{"difference":"sha256:d9e5f108f332025afa044706dd2cf22d","reason":"run-invariants-module stderr: scripts/invariants.js cannot be loaded natively; the skill is refused as unsupported (FR-023-AC-6).","recorded_by":"ix-flow native port"}
 {"difference":"sha256:2648bb65f2956d0cdd67b7344d0d3b17","reason":"run-invariants-module-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
-{"difference":"sha256:436fccb6986fdf7000a68a6211cdc843","reason":"run-invariants-module-json stdout: scripts/invariants.js cannot be loaded natively; the skill is refused as unsupported (FR-023-AC-6).","recorded_by":"ix-flow native port"}
 {"difference":"sha256:f037c82e5ba30bee03fa03de60e3cf47","reason":"run-missing-skill-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:11f31e301cd60db7360720e3641b07e0","reason":"run-schema-invalid stderr: Message text from a parsing or schema library differs; the error code is the same.","recorded_by":"ix-flow native port"}
 {"difference":"sha256:3e34414eaa4ffb701c4bf7d83677a48a","reason":"run-schema-invalid-json exit: Decided: a failed command exits 1 under --json (FR-011-AC-4); the TypeScript exits 0.","recorded_by":"ix-flow native port"}
