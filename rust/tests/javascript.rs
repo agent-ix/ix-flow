@@ -364,11 +364,11 @@ fn an_escaped_pair_after_a_non_ascii_literal_block_is_read() {
     let project = Project::new();
     let euros = "\u{20ac}".repeat(200);
     project.skill(&format!(
-        "name: w\nversion: \"1\"\ndescription: |\n  {euros}\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ const: {{ x: \"\\uD83D\\uDE00\" }} }}\n"
+        "name: w\nversion: \"1\"\ndescription: |\n  {euros}\ninitialPhase: a\nphases: [{{ name: a }}]\nitemSchemas:\n  t: {{ properties: {{ x: {{ const: \"\\uD83D\\uDE00\" }} }} }}\n"
     ));
     let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
     assert_eq!(created["ok"], true, "{created}");
-    let item = "{\"x\":\"\u{1f600}\"}";
+    let item = "{\"id\":\"n\",\"x\":\"\u{1f600}\"}";
     let (added, _) = flow(&project, &["add-item", "r", "t", "--item", item]);
     assert_eq!(added["ok"], true, "{added}");
 }
