@@ -873,31 +873,172 @@ test("an inherited member name is refused as the released one refuses it", () =>
       sameAsReleased(name, { r: run }, args);
 }, 120_000);
 
+type HostOptions = ConstructorParameters<typeof WorkflowCommandRunner>[0];
+
+/**
+ * Host runners over one store that holds a run until `lose` is called, and
+ * from the next write on returns `missing`.
+ */
+function losing(
+  Runner: typeof WorkflowCommandRunner,
+  missing: undefined | null,
+  list = plugins(),
+) {
+  let run: unknown = missing;
+  let lost = false;
+  let armed = false;
+  let ids = 0;
+  const options = {
+    cwd: directory(),
+    plugins: list as never,
+    invariants: { gate: () => true },
+    now: () => new Date(0),
+    idFactory: () => `id-${ids++}`,
+    store: {
+      create: async (instance: unknown) => {
+        run = structuredClone(instance);
+      },
+      get: async () => (lost ? missing : structuredClone(run)) as never,
+      appendAndSave: async (_id: unknown, _events: unknown, state: unknown) => {
+        run = structuredClone(state);
+        lost = armed;
+      },
+    },
+  } satisfies Partial<HostOptions> as HostOptions;
+  return {
+    runner: new Runner({ ...options, actor: { kind: "agent", id: "tester" } }),
+    service: new Runner({ ...options, actor: { kind: "service", id: "host" } }),
+    lose: () => {
+      armed = true;
+    },
+  };
+}
+
+const plain = (value: unknown) => {
+  const answer = JSON.parse(JSON.stringify(value));
+  delete answer.cli_version;
+  return answer;
+};
+
 test("a ./host store that holds no run fails as the released one does", async () => {
   trace("FR-023-AC-10");
   for (const missing of [undefined, null]) {
     const answers = async (Runner: typeof WorkflowCommandRunner) => {
-      const runner = new Runner({
-        cwd: directory(),
-        store: {
-          create: async () => {},
-          get: async () => missing as never,
-          appendAndSave: async () => {},
-        },
-      });
-      const results = [
+      const { runner, service } = losing(Runner, missing);
+      const item = { id: "r", type: "t", item: { id: "a" } };
+      const seeded = { id: "r", type: "sys", item: { id: "s" } };
+      return [
         await runner.status("r"),
         await runner.history("r"),
         await runner.verifyChain("r"),
-      ];
-      return JSON.parse(JSON.stringify(results));
+        await runner.progress("r"),
+        await runner.addItem(item),
+        await runner.seedSystemOwnedItem(seeded),
+        await service.seedSystemOwnedItem(seeded),
+        await runner.updateItem({
+          id: "r",
+          type: "t",
+          itemId: "a",
+          patch: {},
+        }),
+        await runner.linkItems({ id: "r", link: {} }),
+        await runner.ack({ id: "r", token: "none" }),
+        await runner.recordAnswers({
+          id: "r",
+          interviewId: "i",
+          answers: { k: "v" },
+        }),
+        await runner.runRecipe({ id: "r", name: "seed" }),
+        await runner.advance({ id: "r", to: "closed" }),
+      ].map(plain);
     };
     const old = await answers(
       TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
     );
     expect(await answers(WorkflowCommandRunner), String(missing)).toEqual(old);
   }
-});
+}, 120_000);
+
+test("a ./host store that loses a run after a write fails as the released one does", async () => {
+  trace("FR-023-AC-10");
+  const silent = plugins();
+  delete (silent[0].workflows[0].def as { interviews?: unknown }).interviews;
+  type Hosts = ReturnType<typeof losing>;
+  const to = { id: "r", to: "closed" };
+  const open = async ({ runner }: Hosts) => {
+    await runner.addItem({ id: "r", type: "t", item: { id: "a" } });
+    const deferred = await runner.advance(to);
+    return (deferred as { open_gates?: { token: string }[] }).open_gates![0]
+      .token;
+  };
+  const writes: Record<
+    string,
+    (hosts: Hosts, token: string) => Promise<unknown>
+  > = {
+    addItem: ({ runner }) =>
+      runner.addItem({ id: "r", type: "t", item: { id: "b" } }),
+    seedSystemOwnedItem: ({ service }) =>
+      service.seedSystemOwnedItem({ id: "r", type: "sys", item: { id: "s" } }),
+    updateItem: ({ runner }) =>
+      runner.updateItem({ id: "r", type: "t", itemId: "a", patch: {} }),
+    linkItems: ({ runner }) => runner.linkItems({ id: "r", link: {} }),
+    ack: ({ runner }, token) => runner.ack({ id: "r", token }),
+    recordAnswers: ({ runner }) =>
+      runner.recordAnswers({
+        id: "r",
+        interviewId: "i",
+        answers: { k: "v" },
+      }),
+    runRecipe: ({ runner }) => runner.runRecipe({ id: "r", name: "seed" }),
+  };
+  const cases = [
+    ...Object.entries(writes).map(([name, write]) => ({
+      name,
+      list: plugins(),
+      gateMode: undefined,
+      call: async (hosts: Hosts) => {
+        const token = await open(hosts);
+        hosts.lose();
+        return write(hosts, token);
+      },
+    })),
+    ...[
+      { name: "advance deferred", list: plugins(), gateMode: undefined },
+      { name: "advance", list: plugins(), gateMode: "auto" as const },
+      {
+        name: "advance, no interviews",
+        list: silent,
+        gateMode: "auto" as const,
+      },
+    ].map((given) => ({
+      ...given,
+      call: async (hosts: Hosts) => {
+        hosts.lose();
+        return hosts.runner.advance(to);
+      },
+    })),
+  ];
+  for (const missing of [undefined, null])
+    for (const { name, list, gateMode, call } of cases) {
+      const answer = async (Runner: typeof WorkflowCommandRunner) => {
+        const hosts = losing(Runner, missing, list);
+        await hosts.runner.create({
+          definitionName: "w",
+          id: "r",
+          gateMode,
+        });
+        return plain(await call(hosts));
+      };
+      const old = await answer(
+        TypeScriptRunner as unknown as typeof WorkflowCommandRunner,
+      );
+      expect(old.ok, name).toBe(false);
+      expect(
+        await answer(WorkflowCommandRunner),
+        `${name} ${String(missing)}`,
+      ).toEqual(old);
+    }
+}, 120_000);
 
 test("a phase a module rewrites is recorded as the released one records it", () => {
   trace("FR-023-AC-1", "FR-023-AC-6");

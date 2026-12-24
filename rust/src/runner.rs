@@ -462,7 +462,7 @@ impl Runner {
     /// Reports a run with its phase graph, without writing.
     #[implements("FR-023-AC-2")]
     pub fn progress(&self, id: &str) -> Envelope {
-        let outcome = self.store.get(id).and_then(|instance| {
+        let outcome = self.store.read(id, "skillPath").and_then(|instance| {
             let workflow = self.resolve(&instance)?;
             let def = &workflow.pinned.def;
             let progress = Progress {
@@ -499,7 +499,7 @@ impl Runner {
     /// Approves an open gate.
     #[implements("FR-006-AC-2", "FR-006-AC-3")]
     pub fn ack(&self, id: &str, input: &AckInput) -> Envelope {
-        let outcome = self.mutate(id, |current| {
+        let outcome = self.mutate(id, "openGates", |current| {
             let open = listed(current, "openGates", "(t.openGates ?? [])", "find")?;
             let Some(gate) = gate_with(open, "token", &input.token)? else {
                 return Err(CoreError::new(
@@ -570,7 +570,7 @@ impl Runner {
     /// Adds an item.
     #[implements("FR-009-AC-1", "FR-009-AC-2")]
     pub fn add_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
-        let outcome = self.mutate(id, |current| {
+        let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             // Only a host seeds these, even while the type is empty.
             if workflow.pinned.def.is_system_owned(item_type) {
@@ -600,7 +600,7 @@ impl Runner {
     /// Seeds a system-owned item from a trusted host.
     #[implements("FR-022-AC-11")]
     pub fn seed_system_owned_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
-        let outcome = self.mutate(id, |current| {
+        let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             let details = json!({ "id": id, "type": item_type });
             if self.actor.kind != ActorKind::Service {
@@ -635,7 +635,7 @@ impl Runner {
     /// Overwrites fields of an item.
     #[implements("FR-019-AC-1", "FR-019-AC-2", "FR-019-AC-3")]
     pub fn update_item(&self, id: &str, item_type: &str, target: &str, patch: &Value) -> Envelope {
-        let outcome = self.mutate(id, |current| {
+        let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             if workflow.pinned.def.is_system_owned(item_type) {
                 return Err(system_owned(id, item_type));
@@ -673,7 +673,7 @@ impl Runner {
     /// A host may name no link, which the TypeScript runner records as
     /// `null` with an empty payload.
     pub(crate) fn link(&self, id: &str, link: Option<&Value>) -> Envelope {
-        let outcome = self.mutate(id, |current| {
+        let outcome = self.mutate(id, "links", |current| {
             let mut links = jsv::elements(current.get("links"), "t.links")?;
             links.push(link.cloned().unwrap_or(Value::Null));
             let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
@@ -879,7 +879,14 @@ impl Runner {
     }
 
     /// Appends one event for a change and returns the saved run.
-    fn commit(&self, current: &Instance, events: &[Event], next: Instance) -> Result<Instance> {
+    /// `key` is what is read first from the saved run.
+    fn commit(
+        &self,
+        current: &Instance,
+        events: &[Event],
+        next: Instance,
+        key: &str,
+    ) -> Result<Instance> {
         let events = events.iter().map(encode).collect::<Result<Vec<_>>>()?;
         self.store.append_and_save(
             current.get("id"),
@@ -887,20 +894,22 @@ impl Runner {
             next,
             current.get("stateVersion"),
         )?;
-        self.store.get(&current.text("id"))
+        self.store.read(&current.text("id"), key)
     }
 
+    /// `key` is what is read first from the run.
     fn mutate(
         &self,
         id: &str,
+        key: &str,
         apply: impl FnOnce(&Instance) -> Result<Mutation>,
     ) -> Result<Outcome> {
-        let current = self.store.get(id)?;
+        let current = self.store.read(id, key)?;
         let (next, kind, payload) = apply(&current)?;
         let prev = last_hash(&current, "e.events")?;
         let event = self.event(self.now()?, kind, payload, prev)?;
         let events = vec![event];
-        let saved = self.commit(&current, &events, next)?;
+        let saved = self.commit(&current, &events, next, "id")?;
         Ok(Outcome::instance(saved, events))
     }
 
@@ -1138,7 +1147,7 @@ impl Runner {
 
     #[implements("FR-006-AC-1", "FR-006-AC-4", "FR-023-AC-3")]
     fn try_advance(&self, id: &str, to: &str) -> Result<Outcome> {
-        let mut current = self.store.get(id)?;
+        let mut current = self.store.read(id, "skillPath")?;
         let workflow = self.resolve(&current)?;
         let transition = self.check_transition(&workflow, &mut current, to)?;
         let key = transition.key();
@@ -1178,7 +1187,7 @@ impl Runner {
                 let event = self.event(self.now()?, "gate.deferred", gate, prev)?;
                 let next = with(&current, "openGates", Value::Array(gates));
                 let events = vec![event];
-                (self.commit(&current, &events, next)?, events)
+                (self.commit(&current, &events, next, "id")?, events)
             };
             let mut outcome = Outcome::instance(saved, events);
             outcome.ok = false;
@@ -1225,7 +1234,12 @@ impl Runner {
             jsv::object(&[("from", from), ("to", Some(&target))]),
             prev,
         )?);
-        let saved = self.commit(&current, &events, next)?;
+        // The follow-ups of declared interviews read the phase before the id.
+        let key = match workflow.pinned.def.interviews {
+            Some(_) => "phase",
+            None => "id",
+        };
+        let saved = self.commit(&current, &events, next, key)?;
         let followups = follow_ups(&workflow.pinned.def, &saved)?;
         let mut outcome = Outcome::instance(saved, events);
         outcome.interview_followups = Some(followups);
@@ -1337,7 +1351,7 @@ impl Runner {
         answers: Option<&Value>,
         merge: bool,
     ) -> Result<Outcome> {
-        let current = self.store.get(id)?;
+        let current = self.store.read(id, "skillPath")?;
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
         let declared = def.interviews.as_ref();
@@ -1412,7 +1426,7 @@ impl Runner {
             last_hash(&current, "t.events")?,
         )?;
         let events = vec![event];
-        let saved = self.commit(&current, &events, next)?;
+        let saved = self.commit(&current, &events, next, "id")?;
         Ok(Outcome::instance(saved, events))
     }
 
@@ -1436,7 +1450,7 @@ impl Runner {
 
     #[implements("FR-008-AC-1", "FR-008-AC-2", "FR-008-AC-3")]
     fn try_recipe(&self, id: &str, name: &str) -> Result<Outcome> {
-        let mut current = self.store.get(id)?;
+        let mut current = self.store.read(id, "skillPath")?;
         let workflow = self.resolve(&current)?;
         let def = &workflow.pinned.def;
         let declared = def.recipes.as_ref();
