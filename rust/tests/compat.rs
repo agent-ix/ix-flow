@@ -244,7 +244,7 @@ fn typescript_reads_what_the_native_runner_writes() {
 
 #[trace("FR-001-AC-2")]
 #[test]
-fn claude_keeps_its_mod_module_and_codex_gets_its_own_hooks_file() {
+fn the_plugin_files_are_present_and_each_host_gets_its_hooks() {
     let read = |path: &str| -> Value {
         let text = fs::read_to_string(repo().join(path)).expect("hook configuration");
         serde_json::from_str(&text).expect("JSON")
@@ -262,4 +262,15 @@ fn claude_keeps_its_mod_module_and_codex_gets_its_own_hooks_file() {
     let mut keys = codex.as_object().expect("object").keys();
     assert!(keys.all(|key| key == "description" || key == "hooks"));
     assert_eq!(codex["hooks"], json!({}));
+    for manifest in ["plugin.json", "marketplace.json"] {
+        assert!(read(&format!(".claude-plugin/{manifest}")).is_object());
+    }
+    for definition in [
+        "commands/ix-flow.md",
+        "commands/ix-flow-create.md",
+        "skills/ix-flow/SKILL.md",
+        "skills/ix-flow-create/SKILL.md",
+    ] {
+        assert!(repo().join(definition).is_file(), "{definition}");
+    }
 }

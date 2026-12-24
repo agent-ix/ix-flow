@@ -18,8 +18,8 @@ IX_FLOW_TS=/path/to/ix-flow cargo test --manifest-path rust/Cargo.toml -- --incl
 
 ## Old against new
 
-The corpora in `rust/replay/` are replayed with `quoin reconcile`, the
-TypeScript runner 0.3.5 on `PATH` as the old program and
+The corpora in `rust/replay/` are replayed with `quoin reconcile` (in quoin
+builds that include agent-ix/quoin#1419), the TypeScript runner 0.3.5 on `PATH` as the old program and
 `rust/target/debug/ix-flow` as the new one:
 
 ```bash
@@ -30,10 +30,17 @@ quoin reconcile --request "$PWD/rust/replay/writes.request.json"
 
 - `refusals-and-reads`: 78 cases of reads, refusals and boundary inputs. It
   passes; every difference is a decided one, recorded beside it.
-- `writes`: 13 cases that change a run. It fails, and cannot pass as the tool
-  stands: each run file carries a new event id, timestamp and hash, so its
-  difference has no stable identity to explain. Only those run files are left
-  unexplained. Their equality apart from those values was read by hand.
+- `writes`: 13 cases around commands that change a run. It fails with 12 run
+  files unexplained, one per case:
+  - in 9 both runners change the run, and the two files differ only in fresh
+    values (event ids, timestamps, hashes and the scratch directory), read by
+    hand. The tool cannot explain such a difference, because its identity
+    covers those values;
+  - in 3 the TypeScript runner writes and the native runner refuses: a
+    duplicate JSON key, a link that is not an object, and a duplicate phase
+    name. These are decided differences, listed under "Differences decided".
+
+  The thirteenth case, an `advance` held at an open gate, writes nothing.
 
 Trace carry-over compares `quoin matrix --json` of revision `569900e` with that
 of a copy of this repository without `src/`, `bin/` and the TypeScript tests,
