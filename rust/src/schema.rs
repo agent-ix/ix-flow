@@ -8,7 +8,6 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::json;
-use crate::jsv;
 
 const SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const RULE: &str = r"/^(all_required|min_count:\d+|custom_invariant:.+)$/";

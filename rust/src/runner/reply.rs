@@ -13,7 +13,7 @@ impl Runner {
 
 /// The value as the envelope takes it for a run: an object with a string id
 /// and phase.
-fn run_of(data: &Value) -> Option<&Map<String, Value>> {
+pub(super) fn run_of(data: &Value) -> Option<&Map<String, Value>> {
     let run = data.as_object()?;
     let text = |field: &str| run.get(field).is_some_and(Value::is_string);
     (text("id") && text("phase")).then_some(run)

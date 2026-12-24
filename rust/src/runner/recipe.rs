@@ -1,5 +1,6 @@
 //! Running a recipe.
 
+use super::reply::run_of;
 use super::*;
 
 impl Runner {
