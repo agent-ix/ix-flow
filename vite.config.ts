@@ -88,8 +88,7 @@ export default defineConfig({
     // The TypeScript store writes through the native runner.
     env: {
       IX_FLOW_BINARY:
-        process.env.IX_FLOW_BINARY ??
-        `${cargoTarget}/release/ix-flow`,
+        process.env.IX_FLOW_BINARY ?? `${cargoTarget}/release/ix-flow`,
     },
     coverage: {
       provider: "v8",

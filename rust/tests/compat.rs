@@ -123,16 +123,14 @@ fn a_deeply_nested_run_is_read_and_listed() {
         "skill/workflows/w/def.yaml",
         "name: w\nversion: \"1\"\ninitialPhase: a\nphases: [{ name: a }]\n",
     );
-    for id in ["deep"] {
-        let path = format!("state/instances/{id}.json");
-        let before = project.read(&path);
-        let status = cli(
-            &project.root(),
-            &["status", id, "--state-dir", "state", "--json"],
-        );
-        assert_eq!(status.code, 0, "{id}: {}", status.out);
-        assert_eq!(project.read(&path), before, "{id}");
-    }
+    let path = "state/instances/deep.json";
+    let before = project.read(path);
+    let status = cli(
+        &project.root(),
+        &["status", "deep", "--state-dir", "state", "--json"],
+    );
+    assert_eq!(status.code, 0, "{}", status.out);
+    assert_eq!(project.read(path), before);
     let created = flow(&project, &["run", "--path", "skill", "--id", "new"]);
     assert_eq!(created["ok"], true, "{created}");
     let index: Value = serde_json::from_str(&project.read("state/index.json")).expect("index");

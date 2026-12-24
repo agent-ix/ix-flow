@@ -545,27 +545,22 @@ test("a caller's invariant takes precedence over the skill's", async () => {
   }
 });
 
-test(
-  "the bin mirrors the native program's exit code and signal",
-  () => {
-    trace("FR-023-AC-11");
-    const cwd = directory();
-    const stand = (body: string) => {
-      const file = join(cwd, "stand-in.mjs");
-      writeFileSync(file, `#!${process.execPath}\n${body}\n`);
-      chmodSync(file, 0o755);
-      return spawnSync(
-        process.execPath,
-        [join(root, "bin/ix-flow.js"), "--version"],
-        { env: { ...process.env, IX_FLOW_BINARY: file } },
-      );
-    };
-    expect(stand("process.exit(7);").status).toBe(7);
-    expect(stand('process.kill(process.pid, "SIGTERM");').signal).toBe(
-      "SIGTERM",
+test("the bin mirrors the native program's exit code and signal", () => {
+  trace("FR-023-AC-11");
+  const cwd = directory();
+  const stand = (body: string) => {
+    const file = join(cwd, "stand-in.mjs");
+    writeFileSync(file, `#!${process.execPath}\n${body}\n`);
+    chmodSync(file, 0o755);
+    return spawnSync(
+      process.execPath,
+      [join(root, "bin/ix-flow.js"), "--version"],
+      { env: { ...process.env, IX_FLOW_BINARY: file } },
     );
-  },
-);
+  };
+  expect(stand("process.exit(7);").status).toBe(7);
+  expect(stand('process.kill(process.pid, "SIGTERM");').signal).toBe("SIGTERM");
+});
 
 test("a platform with no binary is named", () => {
   trace("FR-023-AC-13");

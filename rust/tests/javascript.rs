@@ -342,11 +342,12 @@ fn a_lone_surrogate_is_refused_and_an_unquoted_escape_is_text() {
     );
     let (created, _) = flow(&project, &["run", "--path", "skill", "--id", "r"]);
     assert_eq!(created["ok"], true, "{created}");
-    let (added, _) = flow(
-        &project,
-        &["add-item", "r", "t", "--item", r#"{"id":"n","x":"\ud800"}"#],
-    );
-    assert_eq!(added["ok"], false, "{added}");
+    let item = r#"{"id":"n","x":"\ud800"}"#;
+    let args = ["add-item", "r", "t", "--item", item, "--state-dir", "flows"];
+    let added = program(&project, &args, None);
+    assert_ne!(added.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&added.stderr);
+    assert!(said.contains("is not valid JSON"), "{said}");
 
     let project = Project::new();
     project.skill("name: w\nversion: \"\\uD800\"\ninitialPhase: a\nphases: [{ name: a }]\n");
