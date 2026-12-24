@@ -241,3 +241,25 @@ fn typescript_reads_what_the_native_runner_writes() {
     assert_eq!(advanced["current_phase"], "closed", "{advanced}");
     assert_eq!(flow(&project, &["verify", "n"])["data"]["ok"], true);
 }
+
+#[trace("FR-001-AC-2")]
+#[test]
+fn claude_keeps_its_mod_module_and_codex_gets_its_own_hooks_file() {
+    let read = |path: &str| -> Value {
+        let text = fs::read_to_string(repo().join(path)).expect("hook configuration");
+        serde_json::from_str(&text).expect("JSON")
+    };
+    assert_eq!(
+        read("hooks/hooks.json")["modules"],
+        json!(["./register.ts"])
+    );
+    assert!(repo().join("hooks/register.ts").exists());
+    assert_eq!(
+        read(".codex-plugin/plugin.json")["hooks"],
+        "./hooks/codex-hooks.json"
+    );
+    let codex = read("hooks/codex-hooks.json");
+    let mut keys = codex.as_object().expect("object").keys();
+    assert!(keys.all(|key| key == "description" || key == "hooks"));
+    assert_eq!(codex["hooks"], json!({}));
+}

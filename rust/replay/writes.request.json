@@ -1,0 +1,9 @@
+{
+  "stage": "ix-flow-native-runner",
+  "explanations": ["writes.explanations.jsonl"],
+  "replay": {
+    "corpus": "writes.jsonl",
+    "old": { "program": "ix-flow" },
+    "new": { "program": "../target/debug/ix-flow" }
+  }
+}

@@ -16,6 +16,29 @@ advance a run the native runner wrote:
 IX_FLOW_TS=/path/to/ix-flow cargo test --manifest-path rust/Cargo.toml -- --include-ignored
 ```
 
+## Old against new
+
+The corpora in `rust/replay/` are replayed with `quoin reconcile`, the
+TypeScript runner 0.3.5 on `PATH` as the old program and
+`rust/target/debug/ix-flow` as the new one:
+
+```bash
+cargo build --manifest-path rust/Cargo.toml
+quoin reconcile --request "$PWD/rust/replay/refusals-and-reads.request.json"
+quoin reconcile --request "$PWD/rust/replay/writes.request.json"
+```
+
+- `refusals-and-reads`: 78 cases of reads, refusals and boundary inputs. It
+  passes; every difference is a decided one, recorded beside it.
+- `writes`: 13 cases that change a run. It fails, and cannot pass as the tool
+  stands: each run file carries a new event id, timestamp and hash, so its
+  difference has no stable identity to explain. Only those run files are left
+  unexplained. Their equality apart from those values was read by hand.
+
+Trace carry-over compares `quoin matrix --json` of revision `569900e` with that
+of a copy of this repository without `src/`, `bin/` and the TypeScript tests,
+as the request `{"stage": …, "matrix": {"old": …, "new": …}}`.
+
 ## Commands
 
 | Command          | Arguments                   | Flags                                              |
