@@ -423,3 +423,23 @@ fn a_host_commit_holding_a_marker_key_is_refused() {
         assert!(!project.root().join("flows/instances/r.json").exists());
     }
 }
+
+#[trace("FR-023-AC-14", "FR-023-AC-16")]
+#[test]
+fn the_environment_names_the_state_directory_below_the_flags() {
+    let project = Project::new();
+    let status = |flags: &[&str], state_dir: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ix-flow"))
+            .args(["status", "absent", "--json"])
+            .args(flags)
+            .current_dir(project.root())
+            .env("IX_FLOW_STATE_DIR", state_dir)
+            .output()
+            .expect("the program starts")
+            .status
+            .code()
+    };
+    assert_eq!(status(&[], "flows"), Some(2), "refused: no such run");
+    assert_eq!(status(&[], ""), Some(3), "set but empty");
+    assert_eq!(status(&["--state-dir", "flows"], ""), Some(3));
+}

@@ -87,8 +87,8 @@ The released package holds no TypeScript runner. It holds the launcher (the npm
 update offer, then the native binary), the `./host` bridge for hosts that pass
 JavaScript values, and `invariants.mjs`, which runs a skill's
 `scripts/invariants.js`. The agent hooks and workflow assets call the `ix-flow`
-command and need nothing more. The TypeScript runner sources stay in the
-repository as the reference of the comparison.
+command and need nothing more. The TypeScript runner sources are to be archived;
+until then they stay in the repository and are not released.
 
 ## Dependencies
 
