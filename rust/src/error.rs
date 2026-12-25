@@ -21,12 +21,6 @@ macro_rules! error_codes {
                 }
             }
 
-            /// The exit status a command failing with this code reports.
-            #[implements("FR-023-AC-14")]
-            pub fn outcome(self) -> Outcome {
-                outcome_of(self)
-            }
-
             /// The wire spelling.
             pub fn as_str(self) -> &'static str {
                 match self {
@@ -46,18 +40,58 @@ impl serde::Serialize for ErrorCode {
     }
 }
 
-fn outcome_of(code: ErrorCode) -> Outcome {
-    match code {
-        ErrorCode::CommandFailed
-        | ErrorCode::InvariantProviderCrashed
-        | ErrorCode::InvariantProviderExitNonzero
-        | ErrorCode::InvariantProviderOutputMalformed
-        | ErrorCode::InvariantProviderOutputOversized
-        | ErrorCode::InvariantProviderSpawnFailed
-        | ErrorCode::InvariantProviderTimeout
-        | ErrorCode::TemplateWriteFailed => Outcome::Internal,
-        ErrorCode::InstanceIdInvalid | ErrorCode::JsonObjectRequired => Outcome::Invalid,
-        _ => Outcome::Refused,
+impl ErrorCode {
+    /// The exit status a command failing with this code reports.
+    #[implements("FR-023-AC-14")]
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Self::CommandFailed
+            | Self::InvariantProviderCrashed
+            | Self::InvariantProviderExitNonzero
+            | Self::InvariantProviderOutputMalformed
+            | Self::InvariantProviderOutputOversized
+            | Self::InvariantProviderSpawnFailed
+            | Self::InvariantProviderTimeout
+            | Self::TemplateWriteFailed => Outcome::Internal,
+            Self::InstanceIdInvalid | Self::JsonObjectRequired => Outcome::Invalid,
+            Self::DefinitionHashMismatch
+            | Self::DefinitionNotFound
+            | Self::DefinitionSchemaInvalid
+            | Self::DefinitionYamlParseFailed
+            | Self::GateOverrideUnknownTransition
+            | Self::GateTokenInvalid
+            | Self::InstanceNotFound
+            | Self::InterviewAnswerEnumInvalid
+            | Self::InterviewAnswerMinItems
+            | Self::InterviewAnswerTypeInvalid
+            | Self::InterviewAnswerUnknownKey
+            | Self::InterviewIdUnknown
+            | Self::InvariantProviderConflict
+            | Self::InvariantProviderProtocolMismatch
+            | Self::InvariantProviderUnknownInvariant
+            | Self::ItemAlreadyExists
+            | Self::ItemIdRequired
+            | Self::ItemNotFound
+            | Self::ItemSystemOwned
+            | Self::ItemTypeNotSystemOwned
+            | Self::RecipeNotFound
+            | Self::SkillFormatInvalid
+            | Self::SkillInvariantProviderConflict
+            | Self::SkillNotFound
+            | Self::SkillScriptInvalidShape
+            | Self::SkillScriptLoadFailed
+            | Self::SkillScriptUnsupported
+            | Self::StateVersionMismatch
+            | Self::SystemOwnedItemHostRequired
+            | Self::TemplatePathInvalid
+            | Self::TemplateRenderFailed
+            | Self::TemplateSourceMissing
+            | Self::TransitionInvariantFailed
+            | Self::TransitionInvariantUnregistered
+            | Self::TransitionNotFound
+            | Self::WorkflowAmbiguous
+            | Self::WorkflowNameConflict => Outcome::Refused,
+        }
     }
 }
 
