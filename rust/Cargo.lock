@@ -349,6 +349,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "ix-cli-kit"
+version = "0.1.0"
+source = "git+https://github.com/agent-ix/ix-cli-kit?branch=main#3f61daa836ed4c786bb1ec8fb95ece056d526e4c"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "ix-flow"
 version = "0.3.5"
 dependencies = [
@@ -356,6 +366,7 @@ dependencies = [
  "icu_collator",
  "icu_locale_core",
  "indexmap",
+ "ix-cli-kit",
  "ix-trace-rs",
  "regex",
  "ryu-js",

@@ -3,13 +3,17 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ix_cli_kit::config::resolve;
+use ix_cli_kit::version::SourceState;
+use ix_cli_kit::Outcome;
 use ix_trace_rs::implements;
 use serde_json::Value;
 
 use crate::definition::GateMode;
-use crate::envelope::{Data, Envelope};
+use crate::envelope::{Data, Envelope, RunState};
+use crate::error::ErrorCode;
 use crate::instance::TargetRef;
 use crate::json;
 use crate::jsv;
@@ -71,11 +75,17 @@ const VALUE_FLAGS: &[&str] = &[
     "link-file",
 ];
 
-/// A failure reported on stderr with exit code 1.
-struct CliError(String);
+/// A failure reported on stderr with the status of its outcome.
+struct CliError {
+    outcome: Outcome,
+    message: String,
+}
 
 fn usage(message: impl std::fmt::Display) -> CliError {
-    CliError(format!("{message}\n\n{USAGE}"))
+    CliError {
+        outcome: Outcome::Invalid,
+        message: format!("{message}\n\n{USAGE}"),
+    }
 }
 
 #[derive(Default)]
@@ -230,12 +240,36 @@ macro_rules! say {
     };
 }
 
+/// The exit status a result reports.
+#[implements("FR-023-AC-7", "FR-023-AC-14")]
+fn outcome_of(envelope: &Envelope) -> Outcome {
+    if envelope.state() == RunState::GateDeferred {
+        return Outcome::Ok;
+    }
+    if let Envelope::Completed(completed) = envelope {
+        if let Data::Chain(chain) = &completed.data {
+            if chain.first_break_index.is_some() {
+                return Outcome::Partial;
+            }
+        }
+    }
+    if envelope.ok() {
+        return Outcome::Ok;
+    }
+    envelope
+        .error()
+        .map_or(Outcome::Refused, |e| ErrorCode::outcome(e.code))
+}
+
 #[implements("FR-006-AC-5")]
-fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, CliError> {
-    let deferred = envelope.state() == "gate_deferred";
-    let code = u8::from(!envelope.ok() && !deferred);
+fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outcome, CliError> {
+    let deferred = envelope.state() == RunState::GateDeferred;
+    let code = outcome_of(envelope);
     if json_output {
-        let text = envelope.to_json().map_err(|e| CliError(e.to_string()))?;
+        let text = envelope.to_json().map_err(|e| CliError {
+            outcome: Outcome::Internal,
+            message: e.to_string(),
+        })?;
         say!(io.out, "{text}");
         return Ok(code);
     }
@@ -245,13 +279,18 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
             let (name, message) = envelope
                 .error()
                 .map_or(("workflow_error", "workflow command failed"), |e| {
-                    (e.code, e.message.as_str())
+                    (e.code.as_str(), e.message.as_str())
                 });
             say!(io.err, "{name}: {message}");
             return Ok(code);
         }
     };
-    say!(io.out, "{}: {}", completed.command, completed.state);
+    say!(
+        io.out,
+        "{}: {}",
+        completed.command,
+        completed.state.as_str()
+    );
     if jsv::truthy(completed.instance_id.as_ref()) {
         say!(
             io.out,
@@ -289,7 +328,11 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
         }
     }
     for step in completed.recipe_steps.iter().flatten() {
-        let outcome = if step.ok { step.state } else { "failed" };
+        let outcome = if step.ok {
+            step.state.as_str()
+        } else {
+            "failed"
+        };
         say!(io.out, "step {}: {} -> {outcome}", step.index, step.command);
     }
     if !deferred {
@@ -309,17 +352,63 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<u8, C
     Ok(code)
 }
 
+/// The version, then the source the program was built from.
+#[implements("FR-023-AC-15")]
+fn version_line() -> String {
+    let dirty = match SourceState::from_str_or_unknown(env!("IX_FLOW_SOURCE_STATE")) {
+        SourceState::Dirty => ", dirty",
+        SourceState::Clean | SourceState::Unknown => "",
+    };
+    format!(
+        "{} ({}{dirty})",
+        crate::runner::version(),
+        env!("IX_FLOW_SOURCE_SHORT")
+    )
+}
+
+/// A directory named by the environment. Set but empty is refused.
+fn env_dir(name: &'static str) -> Result<Option<(&'static str, PathBuf)>, CliError> {
+    match std::env::var_os(name) {
+        None => Ok(None),
+        Some(value) if value.is_empty() => Err(usage(format!("{name} must not be empty"))),
+        Some(value) => Ok(Some((name, PathBuf::from(value)))),
+    }
+}
+
+/// Flag, then environment, then default. No configuration file is read.
+#[implements("FR-023-AC-16")]
+fn state_dir(args: &Args, home: Option<&Path>) -> Result<PathBuf, CliError> {
+    let flows = |root: &str| PathBuf::from(root).join("flows");
+    let flag = args
+        .value("state-dir")
+        .map(PathBuf::from)
+        .or_else(|| args.value("config-root").map(flows));
+    let from_env = match env_dir("IX_FLOW_STATE_DIR")? {
+        Some(found) => Some(found),
+        None => env_dir("IX_FLOW_CONFIG_ROOT")?.map(|(name, root)| (name, root.join("flows"))),
+    };
+    let default = home.map(|home| home.join(".ix").join("flows"));
+    resolve(
+        flag.map(Some),
+        from_env.map(|(name, dir)| (name, Some(dir))),
+        None,
+        default,
+    )
+    .value
+    .ok_or_else(|| usage("no home directory; pass --state-dir"))
+}
+
 #[implements("FR-002-AC-1", "FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
-fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<u8, CliError> {
+fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let args = parse(argv)?;
     let command = args.positionals.first().map(String::as_str);
     if args.has("version") || command == Some("version") {
-        say!(io.out, "{}", crate::runner::version());
-        return Ok(0);
+        say!(io.out, "{}", version_line());
+        return Ok(Outcome::Ok);
     }
     let (Some(command), false) = (command, args.has("help")) else {
         say!(io.out, "{USAGE}");
-        return Ok(0);
+        return Ok(Outcome::Ok);
     };
     if let Some(problem) = &args.problem {
         return Err(usage(problem));
@@ -329,16 +418,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<u8, CliError> {
             return Err(usage(format!("--{flag} must not be empty")));
         }
     }
-    let state_dir = match (args.value("state-dir"), args.value("config-root")) {
-        (Some(dir), _) => PathBuf::from(dir),
-        (None, Some(root)) => PathBuf::from(root).join("flows"),
-        (None, None) => io
-            .home
-            .clone()
-            .ok_or_else(|| usage("no home directory; pass --state-dir"))?
-            .join(".ix")
-            .join("flows"),
-    };
+    let state_dir = state_dir(&args, io.home.as_deref())?;
     let runner = Runner::new(io.cwd.clone(), &state_dir);
     let json_output = args.has("json");
 
@@ -451,10 +531,10 @@ pub fn run(
         err,
     };
     match dispatch(argv, &mut io) {
-        Ok(code) => code,
-        Err(CliError(message)) => {
+        Ok(outcome) => outcome.code(),
+        Err(CliError { outcome, message }) => {
             say!(io.err, "{message}");
-            1
+            outcome.code()
         }
     }
 }
@@ -467,7 +547,7 @@ fn process() -> u8 {
         Ok(cwd) => cwd,
         Err(e) => {
             say!(std::io::stderr(), "cannot read the current directory: {e}");
-            return 1;
+            return Outcome::Internal.code();
         }
     };
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -495,7 +575,7 @@ pub fn main_from_env() -> u8 {
         Ok(Ok(code)) => code,
         _ => {
             say!(std::io::stderr(), "the command could not run to the end");
-            1
+            Outcome::Internal.code()
         }
     }
 }

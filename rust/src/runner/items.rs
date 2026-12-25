@@ -26,7 +26,7 @@ impl Runner {
             list.push(item.clone());
             Ok((
                 with_items(current, item_type, list),
-                "item.added",
+                EventKind::ItemAdded,
                 json!({ "type": item_type, "itemId": new_id }),
             ))
         });
@@ -61,7 +61,7 @@ impl Runner {
             let new_id = item_id_required(id, item_type, item)?;
             Ok((
                 with_items(current, item_type, vec![item.clone()]),
-                "item.system_seeded",
+                EventKind::ItemSystemSeeded,
                 json!({ "type": item_type, "itemId": new_id }),
             ))
         });
@@ -93,7 +93,7 @@ impl Runner {
             list[at] = Value::Object(merged);
             Ok((
                 with_items(current, item_type, list),
-                "item.updated",
+                EventKind::ItemUpdated,
                 json!({ "type": item_type, "itemId": target }),
             ))
         });
@@ -114,7 +114,7 @@ impl Runner {
             links.push(link.cloned().unwrap_or(Value::Null));
             let payload = link.map_or_else(|| json!({}), |link| json!({ "link": link }));
             let next = with(current, "links", Value::Array(links));
-            Ok((next, "items.linked", payload))
+            Ok((next, EventKind::ItemsLinked, payload))
         });
         self.envelope("link-items", outcome)
     }
@@ -186,7 +186,7 @@ impl Runner {
         let next = with_items(&current, item_type, list);
         let event = self.event(
             answered_at,
-            "interview.answers_recorded",
+            EventKind::AnswersRecorded,
             json!({
                 "interviewId": interview_id,
                 "itemType": item_type,

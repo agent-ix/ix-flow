@@ -4,9 +4,42 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::error::ErrorCode;
 use crate::event::{ChainVerification, Event};
 use crate::instance::Instance;
 use crate::json;
+
+/// The coarse outcome a result envelope reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// The command succeeded.
+    Ok,
+    /// A human gate was opened instead of the transition.
+    GateDeferred,
+    /// A transition invariant did not hold.
+    InvariantFailed,
+    /// Another writer changed the run first.
+    ConcurrencyConflict,
+    /// The definition no longer matches the pinned one.
+    DefinitionMismatch,
+    /// Any other failure.
+    Error,
+}
+
+impl RunState {
+    /// The wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::GateDeferred => "gate_deferred",
+            Self::InvariantFailed => "invariant_failed",
+            Self::ConcurrencyConflict => "concurrency_conflict",
+            Self::DefinitionMismatch => "definition_mismatch",
+            Self::Error => "error",
+        }
+    }
+}
 
 /// A follow-up question raised by an answer.
 #[derive(Debug, Clone, Serialize)]
@@ -30,7 +63,7 @@ pub struct RecipeStepRun {
     /// Whether it succeeded.
     pub ok: bool,
     /// Its outcome state.
-    pub state: &'static str,
+    pub state: RunState,
 }
 
 /// A suggested next command.
@@ -49,7 +82,7 @@ pub struct NextAction {
 #[derive(Debug, Clone, Serialize)]
 pub struct ErrorBody {
     /// Stable code.
-    pub code: &'static str,
+    pub code: ErrorCode,
     /// Human-readable text.
     pub message: String,
     /// Structured facts.
@@ -110,7 +143,7 @@ pub struct Completed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<Value>,
     /// Coarse outcome.
-    pub state: &'static str,
+    pub state: RunState,
     /// Payload.
     #[serde(skip_serializing_if = "Data::is_absent")]
     pub data: Data,
@@ -158,7 +191,7 @@ pub struct Failed {
     /// Command name.
     pub command: &'static str,
     /// Coarse outcome.
-    pub state: &'static str,
+    pub state: RunState,
     /// What went wrong.
     pub error: ErrorBody,
     /// Always empty.
@@ -196,7 +229,7 @@ impl Envelope {
     }
 
     /// Coarse outcome.
-    pub fn state(&self) -> &'static str {
+    pub fn state(&self) -> RunState {
         match self {
             Self::Completed(c) => c.state,
             Self::Failed(f) => f.state,

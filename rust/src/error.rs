@@ -1,5 +1,7 @@
 //! Stable error codes and the error every runner operation returns.
 
+use ix_cli_kit::Outcome;
+use ix_trace_rs::implements;
 use serde_json::{Map, Value};
 
 macro_rules! error_codes {
@@ -19,6 +21,12 @@ macro_rules! error_codes {
                 }
             }
 
+            /// The exit status a command failing with this code reports.
+            #[implements("FR-023-AC-14")]
+            pub fn outcome(self) -> Outcome {
+                outcome_of(self)
+            }
+
             /// The wire spelling.
             pub fn as_str(self) -> &'static str {
                 match self {
@@ -27,6 +35,30 @@ macro_rules! error_codes {
             }
         }
     };
+}
+
+impl serde::Serialize for ErrorCode {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+fn outcome_of(code: ErrorCode) -> Outcome {
+    match code {
+        ErrorCode::CommandFailed
+        | ErrorCode::InvariantProviderCrashed
+        | ErrorCode::InvariantProviderExitNonzero
+        | ErrorCode::InvariantProviderOutputMalformed
+        | ErrorCode::InvariantProviderOutputOversized
+        | ErrorCode::InvariantProviderSpawnFailed
+        | ErrorCode::InvariantProviderTimeout
+        | ErrorCode::TemplateWriteFailed => Outcome::Internal,
+        ErrorCode::InstanceIdInvalid | ErrorCode::JsonObjectRequired => Outcome::Invalid,
+        _ => Outcome::Refused,
+    }
 }
 
 error_codes! {

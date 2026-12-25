@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+use ix_cli_kit::json::pretty_validated_json_bytes;
 use ix_trace_rs::implements;
 use serde::de::{DeserializeOwned, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -114,15 +115,15 @@ fn same_shape(read: &Value, written: &Value) -> Result<(), String> {
 /// Compact text with object keys in insertion order.
 pub fn compact(value: &Value) -> String {
     let mut out = String::new();
-    write(value, &mut out, None, false);
+    write(value, &mut out, false);
     out
 }
 
 /// Two-space indented text with object keys in insertion order.
 pub fn pretty(value: &Value) -> String {
-    let mut out = String::new();
-    write(value, &mut out, Some(0), false);
-    out
+    let indented = pretty_validated_json_bytes(compact(value).as_bytes());
+    // Only ASCII whitespace is inserted into UTF-8 text.
+    String::from_utf8_lossy(&indented).into_owned()
 }
 
 /// Compact text with sorted object keys: the form event and definition hashes
@@ -130,7 +131,7 @@ pub fn pretty(value: &Value) -> String {
 #[implements("FR-013-AC-4")]
 pub fn canonical(value: &Value) -> String {
     let mut out = String::new();
-    write(value, &mut out, None, true);
+    write(value, &mut out, true);
     out
 }
 
@@ -193,14 +194,7 @@ fn special(map: &Map<String, Value>, sort: bool) -> Option<Value> {
     }
 }
 
-fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
-    let inner = indent.map(|level| level + 1);
-    let newline = |out: &mut String, level: Option<usize>| {
-        if let Some(level) = level {
-            out.push('\n');
-            out.extend(std::iter::repeat_n("  ", level));
-        }
-    };
+fn write(value: &Value, out: &mut String, sort: bool) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -212,17 +206,13 @@ fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
                 if i > 0 {
                     out.push(',');
                 }
-                newline(out, inner);
-                write(item, out, inner, sort);
-            }
-            if !items.is_empty() {
-                newline(out, indent);
+                write(item, out, sort);
             }
             out.push(']');
         }
         Value::Object(map) => {
             if let Some(plain) = special(map, sort) {
-                write(&plain, out, indent, sort);
+                write(&plain, out, sort);
                 return;
             }
             out.push('{');
@@ -230,16 +220,9 @@ fn write(value: &Value, out: &mut String, indent: Option<usize>, sort: bool) {
                 if i > 0 {
                     out.push(',');
                 }
-                newline(out, inner);
                 string(key, out);
                 out.push(':');
-                if indent.is_some() {
-                    out.push(' ');
-                }
-                write(item, out, inner, sort);
-            }
-            if !map.is_empty() {
-                newline(out, indent);
+                write(item, out, sort);
             }
             out.push('}');
         }

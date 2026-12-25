@@ -37,14 +37,14 @@ impl Runner {
                 let mut gates = open.to_vec();
                 gates.push(gate.clone());
                 let prev = last_hash(&current)?;
-                let event = self.event(self.now()?, "gate.deferred", gate, prev)?;
+                let event = self.event(self.now()?, EventKind::GateDeferred, gate, prev)?;
                 let next = with(&current, "openGates", Value::Array(gates));
                 let events = vec![event];
                 (self.commit(&current, &events, next, "id")?, events)
             };
             let mut outcome = Outcome::instance(saved, events);
             outcome.ok = false;
-            outcome.state = "gate_deferred";
+            outcome.state = RunState::GateDeferred;
             return Ok(outcome);
         }
 
@@ -66,7 +66,7 @@ impl Runner {
         if mode == Some(GateMode::FullAuto) && transition.default_gate == GateMode::Hitl {
             let event = self.event(
                 self.now()?,
-                "gate.auto_acked",
+                EventKind::GateAutoAcked,
                 jsv::object(&[
                     ("transitionKey", Some(&Value::from(key.as_str()))),
                     ("from", from),
@@ -80,7 +80,7 @@ impl Runner {
         }
         events.push(self.event(
             self.now()?,
-            "phase.advanced",
+            EventKind::PhaseAdvanced,
             jsv::object(&[("from", from), ("to", Some(&target))]),
             prev,
         )?);

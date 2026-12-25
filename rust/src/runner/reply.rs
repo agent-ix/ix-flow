@@ -22,17 +22,17 @@ pub(super) fn run_of(data: &Value) -> Option<&Map<String, Value>> {
 #[implements("FR-011-AC-2", "FR-011-AC-4")]
 fn failure(command: &'static str, error: CoreError) -> Envelope {
     let state = match error.code {
-        ErrorCode::TransitionInvariantFailed => "invariant_failed",
-        ErrorCode::StateVersionMismatch => "concurrency_conflict",
-        ErrorCode::DefinitionHashMismatch => "definition_mismatch",
-        _ => "error",
+        ErrorCode::TransitionInvariantFailed => RunState::InvariantFailed,
+        ErrorCode::StateVersionMismatch => RunState::ConcurrencyConflict,
+        ErrorCode::DefinitionHashMismatch => RunState::DefinitionMismatch,
+        _ => RunState::Error,
     };
     Envelope::Failed(Box::new(Failed {
         ok: false,
         command,
         state,
         error: ErrorBody {
-            code: error.code.as_str(),
+            code: error.code,
             message: error.message,
             details: error.details,
         },
