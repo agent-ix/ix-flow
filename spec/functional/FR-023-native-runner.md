@@ -48,6 +48,9 @@ a recorded old-against-new comparison passes.
 | FR-023-AC-11 | The `.` export and the `ix-flow` bin run the native executable and mirror its exit code or signal                                                                                                                                                                                                                                                                      | Test         |
 | FR-023-AC-12 | The TypeScript store performs its version check and write in the native process, under the native writer lock                                                                                                                                                                                                                                                          | Test         |
 | FR-023-AC-13 | The npm tarball, installed with scripts disabled, runs the native binary for its platform (linux and darwin on x64 and arm64); a platform with no binary fails with a message naming it                                                                                                                                                                                | Test         |
+| FR-023-AC-14 | Exit codes are those of `ix_cli_kit::Outcome`, as tabled under Exit statuses | Test |
+| FR-023-AC-15 | `--version`, `-v` and `version` print the version, then the short source revision the build was made from in parentheses, with `, dirty` appended for a modified tree; an unresolved revision reads `unknown` | Test |
+| FR-023-AC-16 | The state directory is resolved as flag (`--state-dir`, then `--config-root`/flows), then environment (`IX_FLOW_STATE_DIR`, then `IX_FLOW_CONFIG_ROOT`/flows), then `~/.ix/flows`; a set but empty variable is refused. No configuration file is read | Test |
 
 ## Dependencies
 
