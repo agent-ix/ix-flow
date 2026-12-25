@@ -59,7 +59,7 @@ fn the_intake_example_runs_to_completion() {
     );
 
     let blocked = project.flow(&["advance", "i", "drafting"]);
-    assert_eq!(blocked.code, 1);
+    assert_eq!(blocked.code, 2);
     assert!(blocked.err.starts_with("transition_invariant_failed: "));
     assert!(blocked.err.contains("invariant_interview_no_answers"));
     assert_eq!(project.run_file("i")["phase"], "collecting");
@@ -148,7 +148,7 @@ fn a_human_gate_defers_with_exit_zero_until_acknowledged() {
     );
 
     let wrong = project.flow(&["ack", "r", "nope", "--json"]);
-    assert_eq!(wrong.code, 1);
+    assert_eq!(wrong.code, 2);
     assert_eq!(wrong.json()["error"]["code"], "gate_token_invalid");
     assert_eq!(project.flow(&["ack", "r", token, "--note", "ok"]).code, 0);
     assert_eq!(project.flow(&["advance", "r", "done"]).code, 0);
@@ -200,10 +200,10 @@ fn gate_overrides_apply_to_one_run_and_record_cleared_gates() {
     "FR-023-AC-7"
 )]
 #[test]
-fn failures_carry_a_code_and_exit_one() {
+fn failures_carry_a_code_and_exit_two() {
     let project = started(GATED);
     let recipe = project.flow(&["recipe", "r", "broken", "--json"]);
-    assert_eq!(recipe.code, 1);
+    assert_eq!(recipe.code, 2);
     let recipe = recipe.json();
     assert_eq!(recipe["error"]["code"], "item_not_found");
     assert_eq!(recipe["error"]["details"]["step"], 1);
@@ -225,7 +225,7 @@ fn failures_carry_a_code_and_exit_one() {
         let mut args = args.to_vec();
         args.push("--json");
         let run = project.flow(&args);
-        assert_eq!(run.code, 1, "{args:?}");
+        assert_eq!(run.code, 2, "{args:?}");
         assert_eq!(run.json()["error"]["code"], code, "{args:?}");
     }
 
@@ -338,7 +338,7 @@ fn malformed_command_lines_change_nothing() {
         &["nonsense", "r"],
     ] {
         let run = project.flow(args);
-        assert_eq!(run.code, 1, "{args:?}: {}", run.out);
+        assert_eq!(run.code, 3, "{args:?}: {}", run.out);
         assert!(run.err.contains("Usage:"), "{args:?}: {}", run.err);
         assert_eq!(project.read("flows/instances/r.json"), before, "{args:?}");
     }
@@ -367,7 +367,7 @@ fn with_no_override_state_lives_under_the_home_directory() {
 fn version_help_and_config_root() {
     let project = Project::new();
     for args in [&["--version"][..], &["version"], &["-v"]] {
-        assert_eq!(cli(&project.root(), args).out, "0.3.5\n");
+        assert!(cli(&project.root(), args).out.starts_with("0.3.5 ("));
     }
     for args in [&[][..], &["--help"], &["status", "-h"]] {
         let run = cli(&project.root(), args);

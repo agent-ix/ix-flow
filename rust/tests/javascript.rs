@@ -311,7 +311,7 @@ fn the_launcher_names_the_released_version() {
         .env("IX_FLOW_VERSION", "9.8.7")
         .output()
         .expect("the program starts");
-    assert_eq!(output.stdout, b"9.8.7\n");
+    assert!(output.stdout.starts_with(b"9.8.7 ("));
 }
 
 #[trace("FR-013-AC-2", "FR-023-AC-1")]
