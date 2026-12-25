@@ -20,7 +20,7 @@ chrono = { version = "0.4", default-features = false, features = ["now", "std"] 
 indexmap = { version = "2", features = ["serde"] }
 icu_collator = "2"
 icu_locale_core = "2"
-ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", branch = "main" }
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "3f61daa836ed4c786bb1ec8fb95ece056d526e4c" }
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 regex = "1"
 ryu-js = "1"
@@ -32,7 +32,7 @@ uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = { version = "0.11", default-features = false }
 
 [build-dependencies]
-ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", branch = "main" }
+ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", rev = "3f61daa836ed4c786bb1ec8fb95ece056d526e4c" }
 
 [dev-dependencies]
 tempfile = "3"
