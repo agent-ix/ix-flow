@@ -462,7 +462,8 @@ follow-up commands.
 
 Each run is one JSON file under `~/.ix/flows`, persisting across agent sessions so a run can
 be resumed and audited. To isolate a run (for example in tests), set `--state-dir`; to
-relocate the whole `~/.ix` root, set `--config-root`.
+relocate the whole `~/.ix` root, set `--config-root`. The `IX_FLOW_STATE_DIR` and
+`IX_FLOW_CONFIG_ROOT` variables do the same when neither flag is given.
 
 ```
 

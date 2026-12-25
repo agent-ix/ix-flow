@@ -12,6 +12,50 @@ use crate::jsv;
 /// `prevHash` of the first event of a run.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// What an event this runner appends records. Stored events keep their kind as
+/// text, so a log with other kinds is still read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    /// A run was made.
+    WorkflowCreated,
+    /// A run moved to another phase.
+    PhaseAdvanced,
+    /// A human gate was opened.
+    GateDeferred,
+    /// A gate was approved.
+    GateAcknowledged,
+    /// A gate was cleared by the gate mode.
+    GateAutoAcked,
+    /// Interview answers were stored.
+    AnswersRecorded,
+    /// An item was added.
+    ItemAdded,
+    /// An item was changed.
+    ItemUpdated,
+    /// A host seeded a system-owned item.
+    ItemSystemSeeded,
+    /// Two items were linked.
+    ItemsLinked,
+}
+
+impl EventKind {
+    /// The stored spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkflowCreated => "workflow.created",
+            Self::PhaseAdvanced => "phase.advanced",
+            Self::GateDeferred => "gate.deferred",
+            Self::GateAcknowledged => "gate.acknowledged",
+            Self::GateAutoAcked => "gate.auto_acked",
+            Self::AnswersRecorded => "interview.answers_recorded",
+            Self::ItemAdded => "item.added",
+            Self::ItemUpdated => "item.updated",
+            Self::ItemSystemSeeded => "item.system_seeded",
+            Self::ItemsLinked => "items.linked",
+        }
+    }
+}
+
 /// Who performed an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,7 +113,7 @@ impl Event {
         id: String,
         ts: String,
         actor: Actor,
-        kind: &str,
+        kind: EventKind,
         payload: Value,
         prev_hash: Value,
     ) -> Self {
@@ -78,7 +122,7 @@ impl Event {
             id,
             ts,
             actor,
-            kind: kind.to_owned(),
+            kind: kind.as_str().to_owned(),
             payload,
             prev_hash,
             hash: String::new(),

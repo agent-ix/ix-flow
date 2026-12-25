@@ -34,6 +34,25 @@ format:
 format-check:
 	pnpm run format:check
 
+# The native runner. Set CARGO to run it through a build queue.
+CARGO ?= cargo
+
+.PHONY: rust-lint
+rust-lint:
+	cd rust && $(CARGO) fmt --check
+	cd rust && $(CARGO) clippy --all-targets --locked -- -D warnings
+
+.PHONY: rust-test
+rust-test:
+	cd rust && $(CARGO) test --locked
+
+.PHONY: deny
+deny:
+	cd rust && $(CARGO) deny check
+
+.PHONY: ci
+ci: rust-lint rust-test lint test deny
+
 .PHONY: clean
 clean:
 	pnpm run clean

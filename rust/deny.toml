@@ -1,0 +1,42 @@
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; replacing it is separate work" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+# These two crates are AGPL while this package is MIT: ix-flow is to be
+# relicensed to AGPL before it is released with ix-cli-kit linked in.
+[[licenses.exceptions]]
+crate = "ix-cli-kit"
+allow = ["AGPL-3.0-or-later"]
+
+[[licenses.exceptions]]
+crate = "ix-trace-rs"
+allow = ["AGPL-3.0-or-later"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+  "https://github.com/agent-ix/ix-cli-kit",
+  "https://github.com/agent-ix/ix-trace-rs",
+]

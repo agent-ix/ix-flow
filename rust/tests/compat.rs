@@ -233,6 +233,7 @@ fn a_tampered_log_reports_where_it_breaks() {
         );
         let line = format!("chain: BROKEN at event {index}");
         assert!(human.out.contains(&line), "{}", human.out);
+        assert_eq!(human.code, 1, "a broken chain is a partial result");
     }
 }
 

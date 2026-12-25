@@ -1,5 +1,7 @@
 //! Stable error codes and the error every runner operation returns.
 
+use ix_cli_kit::Outcome;
+use ix_trace_rs::implements;
 use serde_json::{Map, Value};
 
 macro_rules! error_codes {
@@ -27,6 +29,70 @@ macro_rules! error_codes {
             }
         }
     };
+}
+
+impl serde::Serialize for ErrorCode {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl ErrorCode {
+    /// The exit status a command failing with this code reports.
+    #[implements("FR-023-AC-14")]
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Self::CommandFailed
+            | Self::InvariantProviderCrashed
+            | Self::InvariantProviderExitNonzero
+            | Self::InvariantProviderOutputMalformed
+            | Self::InvariantProviderOutputOversized
+            | Self::InvariantProviderSpawnFailed
+            | Self::InvariantProviderTimeout
+            | Self::TemplateWriteFailed => Outcome::Internal,
+            Self::InstanceIdInvalid | Self::JsonObjectRequired => Outcome::Invalid,
+            Self::DefinitionHashMismatch
+            | Self::DefinitionNotFound
+            | Self::DefinitionSchemaInvalid
+            | Self::DefinitionYamlParseFailed
+            | Self::GateOverrideUnknownTransition
+            | Self::GateTokenInvalid
+            | Self::InstanceNotFound
+            | Self::InterviewAnswerEnumInvalid
+            | Self::InterviewAnswerMinItems
+            | Self::InterviewAnswerTypeInvalid
+            | Self::InterviewAnswerUnknownKey
+            | Self::InterviewIdUnknown
+            | Self::InvariantProviderConflict
+            | Self::InvariantProviderProtocolMismatch
+            | Self::InvariantProviderUnknownInvariant
+            | Self::ItemAlreadyExists
+            | Self::ItemIdRequired
+            | Self::ItemNotFound
+            | Self::ItemSystemOwned
+            | Self::ItemTypeNotSystemOwned
+            | Self::RecipeNotFound
+            | Self::SkillFormatInvalid
+            | Self::SkillInvariantProviderConflict
+            | Self::SkillNotFound
+            | Self::SkillScriptInvalidShape
+            | Self::SkillScriptLoadFailed
+            | Self::SkillScriptUnsupported
+            | Self::StateVersionMismatch
+            | Self::SystemOwnedItemHostRequired
+            | Self::TemplatePathInvalid
+            | Self::TemplateRenderFailed
+            | Self::TemplateSourceMissing
+            | Self::TransitionInvariantFailed
+            | Self::TransitionInvariantUnregistered
+            | Self::TransitionNotFound
+            | Self::WorkflowAmbiguous
+            | Self::WorkflowNameConflict => Outcome::Refused,
+        }
+    }
 }
 
 error_codes! {

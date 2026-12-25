@@ -13,7 +13,7 @@ impl Runner {
         };
         let created = self.event(
             self.now()?,
-            "workflow.created",
+            EventKind::WorkflowCreated,
             json!({ "definitionName": def.name }),
             Value::from(GENESIS_HASH),
         )?;

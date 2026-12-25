@@ -3,6 +3,7 @@
 mod common;
 
 use common::{cli, repo, Project};
+use ix_flow::envelope::RunState;
 use ix_flow::event::{Actor, ActorKind};
 use ix_flow::runner::{CreateInput, Runner};
 use ix_trace_rs::trace;
@@ -59,7 +60,7 @@ fn the_intake_example_runs_to_completion() {
     );
 
     let blocked = project.flow(&["advance", "i", "drafting"]);
-    assert_eq!(blocked.code, 1);
+    assert_eq!(blocked.code, 2);
     assert!(blocked.err.starts_with("transition_invariant_failed: "));
     assert!(blocked.err.contains("invariant_interview_no_answers"));
     assert_eq!(project.run_file("i")["phase"], "collecting");
@@ -148,7 +149,7 @@ fn a_human_gate_defers_with_exit_zero_until_acknowledged() {
     );
 
     let wrong = project.flow(&["ack", "r", "nope", "--json"]);
-    assert_eq!(wrong.code, 1);
+    assert_eq!(wrong.code, 2);
     assert_eq!(wrong.json()["error"]["code"], "gate_token_invalid");
     assert_eq!(project.flow(&["ack", "r", token, "--note", "ok"]).code, 0);
     assert_eq!(project.flow(&["advance", "r", "done"]).code, 0);
@@ -200,10 +201,10 @@ fn gate_overrides_apply_to_one_run_and_record_cleared_gates() {
     "FR-023-AC-7"
 )]
 #[test]
-fn failures_carry_a_code_and_exit_one() {
+fn failures_carry_a_code_and_exit_two() {
     let project = started(GATED);
     let recipe = project.flow(&["recipe", "r", "broken", "--json"]);
-    assert_eq!(recipe.code, 1);
+    assert_eq!(recipe.code, 2);
     let recipe = recipe.json();
     assert_eq!(recipe["error"]["code"], "item_not_found");
     assert_eq!(recipe["error"]["details"]["step"], 1);
@@ -225,7 +226,7 @@ fn failures_carry_a_code_and_exit_one() {
         let mut args = args.to_vec();
         args.push("--json");
         let run = project.flow(&args);
-        assert_eq!(run.code, 1, "{args:?}");
+        assert_eq!(run.code, 2, "{args:?}");
         assert_eq!(run.json()["error"]["code"], code, "{args:?}");
     }
 
@@ -338,7 +339,7 @@ fn malformed_command_lines_change_nothing() {
         &["nonsense", "r"],
     ] {
         let run = project.flow(args);
-        assert_eq!(run.code, 1, "{args:?}: {}", run.out);
+        assert_eq!(run.code, 3, "{args:?}: {}", run.out);
         assert!(run.err.contains("Usage:"), "{args:?}: {}", run.err);
         assert_eq!(project.read("flows/instances/r.json"), before, "{args:?}");
     }
@@ -362,13 +363,29 @@ fn with_no_override_state_lives_under_the_home_directory() {
     assert!(home.root().join(".ix/flows/instances/d.json").exists());
 }
 
-#[trace("FR-002-AC-4")]
+#[trace("FR-002-AC-4", "FR-023-AC-15")]
 #[test]
 fn version_help_and_config_root() {
     let project = Project::new();
-    for args in [&["--version"][..], &["version"], &["-v"]] {
+    for args in [
+        &["--version"][..],
+        &["version"],
+        &["-v"],
+        &["--version", "--json"],
+    ] {
+        // Quoin parses the whole output as a semantic version.
         assert_eq!(cli(&project.root(), args).out, "0.3.5\n");
     }
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo())
+        .output()
+        .expect("git runs");
+    let head = String::from_utf8(head.stdout).expect("utf-8");
+    let report = cli(&project.root(), &["--version", "--provenance"]).json();
+    assert_eq!(report["version"], "0.3.5");
+    assert_eq!(report["revision"], head[..8]);
+    assert_eq!(report["source"], env!("IX_FLOW_SOURCE_STATE"));
     for args in [&[][..], &["--help"], &["status", "-h"]] {
         let run = cli(&project.root(), args);
         assert_eq!(run.code, 0);
@@ -428,7 +445,7 @@ fn concurrent_writers_keep_every_accepted_write() {
                             let result =
                                 runner.add_item("r", "note", &json!({ "id": format!("{n}-{i}") }));
                             assert!(
-                                result.ok() || result.state() == "concurrency_conflict",
+                                result.ok() || result.state() == RunState::ConcurrencyConflict,
                                 "{:?}",
                                 result.error()
                             );
@@ -466,4 +483,66 @@ fn a_registered_workflow_resolves_by_name() {
         ..CreateInput::default()
     });
     assert!(created.ok());
+}
+
+/// A stream that fails every write.
+struct Broken(std::io::ErrorKind);
+
+impl std::io::Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[trace("FR-023-AC-14")]
+#[test]
+fn a_result_that_cannot_be_written_is_not_a_success() {
+    let project = started(GATED);
+    for (kind, code) in [
+        (std::io::ErrorKind::StorageFull, 4),
+        (std::io::ErrorKind::BrokenPipe, 0),
+    ] {
+        for args in [
+            &["status", "r", "--state-dir", "flows", "--json"][..],
+            &["status", "r", "--state-dir", "flows"],
+            &["--version"],
+        ] {
+            let mut err = Vec::new();
+            let status = ix_flow::cli::run(
+                args.iter().map(std::ffi::OsString::from).collect(),
+                project.root(),
+                None,
+                &mut Broken(kind),
+                &mut err,
+            );
+            assert_eq!(status, code, "{kind:?} {args:?}");
+        }
+    }
+}
+
+#[trace("FR-023-AC-14")]
+#[test]
+fn unusable_input_exits_three_and_a_broken_file_exits_four() {
+    let project = started(GATED);
+    for (args, code) in [
+        (&["status", "../r"][..], "instance_id_invalid"),
+        (
+            &["add-item", "r", "note", "--item", "[1]"],
+            "json_object_required",
+        ),
+    ] {
+        let mut args = args.to_vec();
+        args.push("--json");
+        let run = project.flow(&args);
+        assert_eq!(run.json()["error"]["code"], code, "{}", run.out);
+        assert_eq!(run.code, 3, "{args:?}");
+    }
+    project.write("flows/instances/r.json", "{ not");
+    let run = project.flow(&["status", "r", "--json"]);
+    assert_eq!(run.json()["error"]["code"], "workflow_command_failed");
+    assert_eq!(run.code, 4);
 }

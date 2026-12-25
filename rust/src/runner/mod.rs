@@ -13,10 +13,10 @@ use serde_json::{json, Map, Value};
 use crate::definition::{GateMode, Pinned, RecipeStep, Transition};
 use crate::envelope::{
     Completed, Data, Edge, Envelope, ErrorBody, Failed, FollowUp, NextAction, Progress,
-    RecipeStepRun,
+    RecipeStepRun, RunState,
 };
 use crate::error::{CoreError, ErrorCode, Result};
-use crate::event::{verify_chain, Actor, ActorKind, Event, GENESIS_HASH};
+use crate::event::{verify_chain, Actor, ActorKind, Event, EventKind, GENESIS_HASH};
 use crate::instance::{Gate, Instance, NewRun, SkillPathRef, TargetRef};
 use crate::invariants::{
     built_in, follow_ups, run_built_in, validate_answers, Built, Context, Evaluator, Evaluators,
@@ -89,7 +89,7 @@ pub struct AckInput {
 /// What an operation produced, before it becomes an envelope.
 struct Outcome {
     ok: bool,
-    state: &'static str,
+    state: RunState,
     data: Data,
     /// The run the summary is of.
     run: Instance,
@@ -103,7 +103,7 @@ impl Outcome {
     fn new(data: Data, run: Instance, events: Vec<Event>) -> Self {
         Self {
             ok: true,
-            state: "ok",
+            state: RunState::Ok,
             data,
             run,
             events,
@@ -120,7 +120,7 @@ impl Outcome {
 }
 
 /// A change to a run: the next state, the event kind and its payload.
-type Mutation = (Instance, &'static str, Value);
+type Mutation = (Instance, EventKind, Value);
 
 /// Runs workflow operations against one state directory.
 pub struct Runner {
@@ -239,7 +239,7 @@ impl Runner {
         (self.ids)()
     }
 
-    fn event(&self, ts: String, kind: &str, payload: Value, prev: Value) -> Result<Event> {
+    fn event(&self, ts: String, kind: EventKind, payload: Value, prev: Value) -> Result<Event> {
         Ok(Event::new(
             format!("evt_{}", self.new_id()?),
             ts,
@@ -332,7 +332,7 @@ impl Runner {
             done.push(ack.clone());
             let next = with(current, "openGates", Value::Array(rest));
             let next = with(&next, "satisfiedGates", Value::Array(done));
-            Ok((next, "gate.acknowledged", ack))
+            Ok((next, EventKind::GateAcknowledged, ack))
         });
         self.envelope("ack", outcome)
     }
