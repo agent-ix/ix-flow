@@ -57,7 +57,8 @@ is reset when the mod reloads. With no selected run, the band stays hidden.
 When Claude invokes ix-flow through Bash, the returned run ID automatically
 shows the bar and selects that run, replacing a demo or an earlier run. Both JSON
 and ordinary `run: ID` output work. Literal `--state-dir` and `--config-root`
-paths, including quoted spaces, are supported. If a shell expression computes
+paths and `IX_FLOW_STATE_DIR` and `IX_FLOW_CONFIG_ROOT` assignments, including
+quoted spaces, are supported. If a shell expression computes
 the location, use `/flow-status RUN_ID /absolute/state/path` explicitly.
 Runs started in another terminal require explicit selection.
 

@@ -316,6 +316,38 @@ test("the mod watches an explicit run, preserves other bands, and hides on off",
     ["/test/ix-flow", "progress", "test", "--json"],
     { timeoutMs: 3000 },
   );
+  // The runner's two variables name the state directory, below the flags.
+  for (const [command, stateDir] of [
+    ["IX_FLOW_STATE_DIR=/tmp/named ix-flow resume test", "/tmp/named"],
+    [
+      'IX_FLOW_CONFIG_ROOT="/tmp/a root" ix-flow resume test',
+      "/tmp/a root/flows",
+    ],
+    [
+      "IX_FLOW_CONFIG_ROOT=/tmp/root IX_FLOW_STATE_DIR=/tmp/named ix-flow resume test",
+      "/tmp/named",
+    ],
+    [
+      "IX_FLOW_STATE_DIR=/tmp/named ix-flow resume test --config-root /tmp/flag",
+      "/tmp/flag/flows",
+    ],
+  ]) {
+    await hooks.get("tool.call")!(api, { command }, async () => ({
+      result: { stdout: "run: test\n" },
+    }));
+    expect(processRun, command).toHaveBeenLastCalledWith(
+      ["/test/ix-flow", "progress", "test", "--json", "--state-dir", stateDir],
+      { timeoutMs: 3000 },
+    );
+  }
+  // A directory the mod cannot read from the command is not guessed at.
+  processRun.mockClear();
+  await hooks.get("tool.call")!(
+    api,
+    { command: "IX_FLOW_STATE_DIR=$DIR ix-flow resume other" },
+    async () => ({ result: { stdout: "run: other\n" } }),
+  );
+  expect(processRun).not.toHaveBeenCalled();
   processRun.mockResolvedValueOnce({
     exitCode: 0,
     stdout: JSON.stringify({ ok: true, data: { ...run, phases: [null] } }),

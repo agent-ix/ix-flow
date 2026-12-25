@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use ix_cli_kit::config::resolve;
+use ix_cli_kit::streams::{emit_diagnostic, write_result, Diagnostics, Record};
 use ix_cli_kit::version::SourceState;
 use ix_cli_kit::Outcome;
 use ix_trace_rs::implements;
@@ -233,10 +234,30 @@ struct Io<'a> {
     err: &'a mut dyn Write,
 }
 
-// A closed pipe is the reader's choice, so write errors are ignored.
+/// Writes one result line. A reader that closed the pipe has what it wanted;
+/// any other failure means the result was lost.
+#[implements("FR-023-AC-14")]
+fn result_line(sink: &mut dyn Write, text: &str) -> Result<(), CliError> {
+    let mut sink = sink;
+    match write_result(&mut sink, text).and_then(|()| sink.flush()) {
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => Err(CliError {
+            outcome: Outcome::Internal,
+            message: format!("cannot write the result: {e}"),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Writes a failure to the diagnostic stream. The exit status already reports
+/// it, so a diagnostic that cannot be written changes nothing.
+fn complain(sink: &mut dyn Write, message: &str) {
+    let mut sink = sink;
+    let _ = Record::error("error", message).write(Diagnostics::default(), &mut sink);
+}
+
 macro_rules! say {
     ($stream:expr, $($text:tt)*) => {
-        let _ = writeln!($stream, $($text)*);
+        result_line($stream, &format!($($text)*))?
     };
 }
 
@@ -270,7 +291,7 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
             outcome: Outcome::Internal,
             message: e.to_string(),
         })?;
-        say!(io.out, "{text}");
+        say!(&mut *io.out, "{text}");
         return Ok(code);
     }
     let completed = match envelope {
@@ -281,26 +302,26 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
                 .map_or(("workflow_error", "workflow command failed"), |e| {
                     (e.code.as_str(), e.message.as_str())
                 });
-            say!(io.err, "{name}: {message}");
+            complain(io.err, &format!("{name}: {message}"));
             return Ok(code);
         }
     };
     say!(
-        io.out,
+        &mut *io.out,
         "{}: {}",
         completed.command,
         completed.state.as_str()
     );
     if jsv::truthy(completed.instance_id.as_ref()) {
         say!(
-            io.out,
+            &mut *io.out,
             "run: {}",
             jsv::string(completed.instance_id.as_ref())
         );
     }
     if jsv::truthy(completed.current_phase.as_ref()) {
         say!(
-            io.out,
+            &mut *io.out,
             "phase: {}",
             jsv::string(completed.current_phase.as_ref())
         );
@@ -309,21 +330,30 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
     if deferred {
         for gate in completed.open_gates.as_array().into_iter().flatten() {
             let field = |name: &str| jsv::string(gate.get(name));
-            say!(io.out, "gate: {} (to {})", field("token"), field("to"));
+            say!(
+                &mut *io.out,
+                "gate: {} (to {})",
+                field("token"),
+                field("to")
+            );
         }
     } else {
         let count = jsv::prop(open, "length");
         if jsv::truthy(count.as_deref()) {
-            say!(io.out, "open gates: {}", jsv::string(count.as_deref()));
+            say!(
+                &mut *io.out,
+                "open gates: {}",
+                jsv::string(count.as_deref())
+            );
         }
     }
     if let (false, Data::Chain(chain)) = (deferred, &completed.data) {
         match chain.first_break_index {
             None => {
-                say!(io.out, "chain: intact");
+                say!(&mut *io.out, "chain: intact");
             }
             Some(index) => {
-                say!(io.out, "chain: BROKEN at event {index}");
+                say!(&mut *io.out, "chain: BROKEN at event {index}");
             }
         }
     }
@@ -333,7 +363,12 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
         } else {
             "failed"
         };
-        say!(io.out, "step {}: {} -> {outcome}", step.index, step.command);
+        say!(
+            &mut *io.out,
+            "step {}: {} -> {outcome}",
+            step.index,
+            step.command
+        );
     }
     if !deferred {
         for followup in completed.interview_followups.iter().flatten() {
@@ -347,23 +382,20 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
         }
     }
     for action in &completed.next_action_commands {
-        say!(io.out, "next: {action}");
+        say!(&mut *io.out, "next: {action}");
     }
     Ok(code)
 }
 
-/// The version, then the source the program was built from.
+/// The bare version, which other programs parse as a semantic version. With
+/// `--json`, also the source the program was built from.
 #[implements("FR-023-AC-15")]
-fn version_line() -> String {
-    let dirty = match SourceState::from_str_or_unknown(env!("IX_FLOW_SOURCE_STATE")) {
-        SourceState::Dirty => ", dirty",
-        SourceState::Clean | SourceState::Unknown => "",
-    };
-    format!(
-        "{} ({}{dirty})",
-        crate::runner::version(),
-        env!("IX_FLOW_SOURCE_SHORT")
-    )
+fn version_report(version: &str, revision: &str, state: &str, json_output: bool) -> String {
+    if !json_output {
+        return version.to_owned();
+    }
+    let source = SourceState::from_str_or_unknown(state).as_str();
+    serde_json::json!({ "version": version, "revision": revision, "source": source }).to_string()
 }
 
 /// A directory named by the environment. Set but empty is refused.
@@ -383,10 +415,10 @@ fn state_dir(args: &Args, home: Option<&Path>) -> Result<PathBuf, CliError> {
         .value("state-dir")
         .map(PathBuf::from)
         .or_else(|| args.value("config-root").map(flows));
-    let from_env = match env_dir("IX_FLOW_STATE_DIR")? {
-        Some(found) => Some(found),
-        None => env_dir("IX_FLOW_CONFIG_ROOT")?.map(|(name, root)| (name, root.join("flows"))),
-    };
+    // Both are read, so either one set but empty is refused.
+    let named = env_dir("IX_FLOW_STATE_DIR")?;
+    let root = env_dir("IX_FLOW_CONFIG_ROOT")?;
+    let from_env = named.or_else(|| root.map(|(name, root)| (name, root.join("flows"))));
     let default = home.map(|home| home.join(".ix").join("flows"));
     resolve(
         flag.map(Some),
@@ -403,11 +435,17 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let args = parse(argv)?;
     let command = args.positionals.first().map(String::as_str);
     if args.has("version") || command == Some("version") {
-        say!(io.out, "{}", version_line());
+        let report = version_report(
+            &crate::runner::version(),
+            env!("IX_FLOW_SOURCE_SHORT"),
+            env!("IX_FLOW_SOURCE_STATE"),
+            args.has("json"),
+        );
+        say!(&mut *io.out, "{report}");
         return Ok(Outcome::Ok);
     }
     let (Some(command), false) = (command, args.has("help")) else {
-        say!(io.out, "{USAGE}");
+        say!(&mut *io.out, "{USAGE}");
         return Ok(Outcome::Ok);
     };
     if let Some(problem) = &args.problem {
@@ -509,7 +547,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let code = emit(io, &envelope, json_output)?;
     if command == "resume" && !json_output {
         say!(
-            io.out,
+            &mut *io.out,
             "\nResume this run with the current agent harness, then use ix-flow advance/ack as instructed by the workflow."
         );
     }
@@ -533,7 +571,7 @@ pub fn run(
     match dispatch(argv, &mut io) {
         Ok(outcome) => outcome.code(),
         Err(CliError { outcome, message }) => {
-            say!(io.err, "{message}");
+            complain(io.err, &message);
             outcome.code()
         }
     }
@@ -546,7 +584,8 @@ fn process() -> u8 {
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(e) => {
-            say!(std::io::stderr(), "cannot read the current directory: {e}");
+            let message = format!("cannot read the current directory: {e}");
+            emit_diagnostic(Diagnostics::default(), "error", &message);
             return Outcome::Internal.code();
         }
     };
@@ -574,8 +613,36 @@ pub fn main_from_env() -> u8 {
     match started.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
         _ => {
-            say!(std::io::stderr(), "the command could not run to the end");
+            let message = "the command could not run to the end";
+            emit_diagnostic(Diagnostics::default(), "error", message);
             Outcome::Internal.code()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ix_trace_rs::trace;
+
+    use super::version_report;
+
+    #[trace("FR-023-AC-15")]
+    #[test]
+    fn the_version_report_names_the_source_it_was_built_from() {
+        for (state, source) in [
+            ("clean", "clean"),
+            ("dirty", "dirty"),
+            ("unknown", "unknown"),
+        ] {
+            assert_eq!(version_report("1.2.3", "0a1b2c3d", state, false), "1.2.3");
+            assert_eq!(
+                version_report("1.2.3", "0a1b2c3d", state, true),
+                format!(r#"{{"version":"1.2.3","revision":"0a1b2c3d","source":"{source}"}}"#),
+            );
+        }
+        assert_eq!(
+            version_report("1.2.3", "unknown", "unknown", true),
+            r#"{"version":"1.2.3","revision":"unknown","source":"unknown"}"#
+        );
     }
 }

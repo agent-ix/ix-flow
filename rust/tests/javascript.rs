@@ -311,7 +311,7 @@ fn the_launcher_names_the_released_version() {
         .env("IX_FLOW_VERSION", "9.8.7")
         .output()
         .expect("the program starts");
-    assert!(output.stdout.starts_with(b"9.8.7 ("));
+    assert_eq!(output.stdout, b"9.8.7\n");
 }
 
 #[trace("FR-013-AC-2", "FR-023-AC-1")]
@@ -424,22 +424,63 @@ fn a_host_commit_holding_a_marker_key_is_refused() {
     }
 }
 
-#[trace("FR-023-AC-14", "FR-023-AC-16")]
+#[trace("FR-023-AC-16")]
 #[test]
-fn the_environment_names_the_state_directory_below_the_flags() {
+fn flags_then_the_environment_then_home_name_the_state_directory() {
     let project = Project::new();
-    let status = |flags: &[&str], state_dir: &str| {
+    project.skill(DEFINITION);
+    let root = project.root();
+    let run = |flags: &[&str], env: &[(&str, &str)], id: &str| {
         Command::new(env!("CARGO_BIN_EXE_ix-flow"))
-            .args(["status", "absent", "--json"])
+            .args(["run", "--path", "skill", "--id", id])
             .args(flags)
-            .current_dir(project.root())
-            .env("IX_FLOW_STATE_DIR", state_dir)
+            .current_dir(&root)
+            .env_remove("IX_FLOW_STATE_DIR")
+            .env_remove("IX_FLOW_CONFIG_ROOT")
+            .env("HOME", root.join("home"))
+            .envs(env.iter().copied())
             .output()
             .expect("the program starts")
             .status
             .code()
     };
-    assert_eq!(status(&[], "flows"), Some(2), "refused: no such run");
-    assert_eq!(status(&[], ""), Some(3), "set but empty");
-    assert_eq!(status(&["--state-dir", "flows"], ""), Some(3));
+    let both = [
+        ("IX_FLOW_STATE_DIR", "env-state"),
+        ("IX_FLOW_CONFIG_ROOT", "env-root"),
+    ];
+    for (id, flags, env, stored) in [
+        (
+            "a",
+            &["--state-dir", "flag-state", "--config-root", "flag-root"][..],
+            &both[..],
+            "flag-state",
+        ),
+        (
+            "b",
+            &["--config-root", "flag-root"],
+            &both,
+            "flag-root/flows",
+        ),
+        ("c", &[], &both, "env-state"),
+        ("d", &[], &both[1..], "env-root/flows"),
+        ("e", &[], &[], "home/.ix/flows"),
+    ] {
+        assert_eq!(run(flags, env, id), Some(0), "{id}");
+        let file = root.join(stored).join(format!("instances/{id}.json"));
+        assert!(file.is_file(), "{id} is not under {stored}");
+    }
+
+    // Set but empty is refused, whatever else names the directory.
+    for env in [
+        &[("IX_FLOW_STATE_DIR", "")][..],
+        &[("IX_FLOW_CONFIG_ROOT", "")],
+        &[
+            ("IX_FLOW_STATE_DIR", "env-state"),
+            ("IX_FLOW_CONFIG_ROOT", ""),
+        ],
+    ] {
+        for flags in [&[][..], &["--state-dir", "flag-state"]] {
+            assert_eq!(run(flags, env, "f"), Some(3), "{env:?} {flags:?}");
+        }
+    }
 }

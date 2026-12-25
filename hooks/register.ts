@@ -125,18 +125,26 @@ const clean = (value: unknown): string =>
   String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
 
 function commandLocation(command: string): Pick<Selection, "stateDir"> | null {
-  const state =
-    /--state-dir(?:=|\s+)(?:"([^"$`]+)"|'([^']+)'|([^\s;&|$`]+))/.exec(command);
-  const config =
-    /--config-root(?:=|\s+)(?:"([^"$`]+)"|'([^']+)'|([^\s;&|$`]+))/.exec(
-      command,
-    );
-  if (/--state-dir\b/.test(command) && !state) return null;
-  if (/--config-root\b/.test(command) && !config) return null;
-  const stateDir = state?.[1] ?? state?.[2] ?? state?.[3];
-  const configRoot = config?.[1] ?? config?.[2] ?? config?.[3];
+  // The literal value after `name`: absent, or null when it cannot be read.
+  const value = (name: string, separator: string) => {
+    if (!new RegExp(`${name}(?![\\w-])`).test(command)) return undefined;
+    const found = new RegExp(
+      `${name}${separator}(?:"([^"$\`]+)"|'([^']+)'|([^\\s;&|$\`]+))`,
+    ).exec(command);
+    return found ? (found[1] ?? found[2] ?? found[3]) : null;
+  };
+  // The runner's order: flags, then the two variables.
+  const found = [
+    value("--state-dir", "(?:=|\\s+)"),
+    value("--config-root", "(?:=|\\s+)"),
+    value("IX_FLOW_STATE_DIR", "="),
+    value("IX_FLOW_CONFIG_ROOT", "="),
+  ];
+  if (found.includes(null)) return null;
+  const [state, config, envState, envConfig] = found;
+  const flows = (root?: string | null) => (root ? `${root}/flows` : undefined);
   return {
-    stateDir: stateDir ?? (configRoot ? `${configRoot}/flows` : undefined),
+    stateDir: state ?? flows(config) ?? envState ?? flows(envConfig),
   };
 }
 
