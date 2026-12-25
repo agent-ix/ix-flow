@@ -436,7 +436,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let command = args.positionals.first().map(String::as_str);
     if args.has("version") || command == Some("version") {
         let report = version_report(
-            &crate::runner::version(),
+            crate::runner::version(),
             env!("IX_FLOW_SOURCE_SHORT"),
             env!("IX_FLOW_SOURCE_STATE"),
             args.has("json"),

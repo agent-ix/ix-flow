@@ -424,11 +424,19 @@ fn a_host_commit_holding_a_marker_key_is_refused() {
     }
 }
 
+const TWO_PHASES: &str = r#"
+name: w
+version: "1"
+initialPhase: open
+phases: [{ name: open }, { name: closed, terminal: true }]
+transitions: [{ from: open, to: closed }]
+"#;
+
 #[trace("FR-023-AC-16")]
 #[test]
 fn flags_then_the_environment_then_home_name_the_state_directory() {
     let project = Project::new();
-    project.skill(DEFINITION);
+    project.skill(TWO_PHASES);
     let root = project.root();
     let run = |flags: &[&str], env: &[(&str, &str)], id: &str| {
         Command::new(env!("CARGO_BIN_EXE_ix-flow"))
