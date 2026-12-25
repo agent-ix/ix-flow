@@ -49,7 +49,7 @@ a recorded old-against-new comparison passes.
 | FR-023-AC-12 | The TypeScript store performs its version check and write in the native process, under the native writer lock                                                                                                                                                                                                                                                          | Test         |
 | FR-023-AC-13 | The npm tarball, installed with scripts disabled, runs the native binary for its platform (linux and darwin on x64 and arm64); a platform with no binary fails with a message naming it                                                                                                                                                                                | Test         |
 | FR-023-AC-14 | Exit codes are those of `ix_cli_kit::Outcome`, as tabled under Exit statuses                                                                                                                                                                                                                                                                                           | Test         |
-| FR-023-AC-15 | `--version`, `-v` and `version` print the bare semantic version, which callers parse; with `--json` they print an object holding `version`, `revision` (the short source revision the build was made from) and `source` (`clean`, `dirty` or `unknown`); an unresolved revision reads `unknown`                                                                        | Test         |
+| FR-023-AC-15 | `--version`, `-v` and `version` print the bare semantic version, with or without `--json`, because callers parse it; with `--provenance` they print a JSON object holding `version`, `revision` (the short source revision the build was made from) and `source` (`clean`, `dirty` or `unknown`); an unresolved revision reads `unknown`                               | Test         |
 | FR-023-AC-16 | The state directory is resolved as flag (`--state-dir`, then `--config-root`/flows), then environment (`IX_FLOW_STATE_DIR`, then `IX_FLOW_CONFIG_ROOT`/flows), then `~/.ix/flows`; a set but empty variable is refused. No configuration file is read                                                                                                                  | Test         |
 
 ## Exit statuses
@@ -58,7 +58,7 @@ a recorded old-against-new comparison passes.
 | ------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | 0      | `Ok`       | success, help, version, deferred gate                                                                                          |
 | 1      | `Partial`  | `verify` found a broken chain; the result is complete                                                                          |
-| 2      | `Refused`  | a stated workflow rule refused the command, or a definition or skill cannot be read or does not validate                       |
+| 2      | `Refused`  | a stated workflow rule refused the command, or a definition or skill is missing, does not parse or does not validate           |
 | 3      | `Invalid`  | the command line or a JSON value given on it is unusable, or the run id is invalid                                             |
 | 4      | `Internal` | a file or stored-data failure, a failed evaluator process, a result that could not be written, or the program could not finish |
 
@@ -72,15 +72,15 @@ Each difference from the TypeScript runner 0.3.5 is intended, and is either
 listed here or under Differences decided in
 [the interface record](../../docs/rust-port.md).
 
-| TypeScript 0.3.5                            | Native runner                              | Reason                        |
-| ------------------------------------------- | ------------------------------------------ | ----------------------------- |
-| without `--json`, failures exit 1           | 2, 3 or 4 by cause                         | shared exit contract          |
-| a broken chain exits 0                      | exits 1                                    | shared exit contract          |
-| `--json` errors exit 0                      | exits non-zero                             | FR-011-AC-4                   |
-| `--version --json` prints the version alone | prints version, revision and source        | shared provenance contract    |
-| no environment variable names the state     | `IX_FLOW_STATE_DIR`, `IX_FLOW_CONFIG_ROOT` | shared precedence order       |
-| no writer lock                              | lock held across the version check         | FR-021                        |
-| in-process JavaScript plugin registry       | registry only through `./host`             | the runner is a native binary |
+| TypeScript 0.3.5                        | Native runner                              | Reason                        |
+| --------------------------------------- | ------------------------------------------ | ----------------------------- |
+| without `--json`, failures exit 1       | 2, 3 or 4 by cause                         | shared exit contract          |
+| a broken chain exits 0                  | exits 1                                    | shared exit contract          |
+| `--json` errors exit 0                  | exits non-zero                             | FR-011-AC-4                   |
+| no option names the build's source      | `--version --provenance` prints it         | shared provenance contract    |
+| no environment variable names the state | `IX_FLOW_STATE_DIR`, `IX_FLOW_CONFIG_ROOT` | shared precedence order       |
+| no writer lock                          | lock held across the version check         | FR-021                        |
+| in-process JavaScript plugin registry   | registry only through `./host`             | the runner is a native binary |
 
 ## What stays in JavaScript
 

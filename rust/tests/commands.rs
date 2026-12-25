@@ -367,7 +367,12 @@ fn with_no_override_state_lives_under_the_home_directory() {
 #[test]
 fn version_help_and_config_root() {
     let project = Project::new();
-    for args in [&["--version"][..], &["version"], &["-v"]] {
+    for args in [
+        &["--version"][..],
+        &["version"],
+        &["-v"],
+        &["--version", "--json"],
+    ] {
         // Quoin parses the whole output as a semantic version.
         assert_eq!(cli(&project.root(), args).out, "0.3.5\n");
     }
@@ -377,7 +382,7 @@ fn version_help_and_config_root() {
         .output()
         .expect("git runs");
     let head = String::from_utf8(head.stdout).expect("utf-8");
-    let report = cli(&project.root(), &["--version", "--json"]).json();
+    let report = cli(&project.root(), &["--version", "--provenance"]).json();
     assert_eq!(report["version"], "0.3.5");
     assert_eq!(report["revision"], head[..8]);
     assert_eq!(report["source"], env!("IX_FLOW_SOURCE_STATE"));

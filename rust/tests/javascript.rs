@@ -432,6 +432,19 @@ phases: [{ name: open }, { name: closed, terminal: true }]
 transitions: [{ from: open, to: closed }]
 "#;
 
+#[trace("FR-023-AC-15")]
+#[test]
+fn the_version_quoin_asks_for_is_bare() {
+    // Quoin appends `--json` to every call and parses the whole output.
+    let output = Command::new(env!("CARGO_BIN_EXE_ix-flow"))
+        .args(["--version", "--json"])
+        .env_remove("IX_FLOW_VERSION")
+        .output()
+        .expect("the program starts");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"0.3.5\n");
+}
+
 #[trace("FR-023-AC-16")]
 #[test]
 fn flags_then_the_environment_then_home_name_the_state_directory() {

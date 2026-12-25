@@ -52,7 +52,14 @@ gate is recorded as gate.auto_acked), and --gate to exempt single transitions:
   ix-flow run git-coder --gate-mode full-auto --gate 'implementing->committed=hitl'
 ";
 
-const SWITCHES: &[&str] = &["json", "merge", "help", "version", "no-project-config"];
+const SWITCHES: &[&str] = &[
+    "json",
+    "merge",
+    "help",
+    "version",
+    "provenance",
+    "no-project-config",
+];
 
 const VALUE_FLAGS: &[&str] = &[
     "path",
@@ -387,11 +394,12 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
     Ok(code)
 }
 
-/// The bare version, which other programs parse as a semantic version. With
-/// `--json`, also the source the program was built from.
+/// The bare version, which other programs parse as a semantic version, with or
+/// without `--json`. With `--provenance`, the source the program was built from
+/// too.
 #[implements("FR-023-AC-15")]
-fn version_report(version: &str, revision: &str, state: &str, json_output: bool) -> String {
-    if !json_output {
+fn version_report(version: &str, revision: &str, state: &str, provenance: bool) -> String {
+    if !provenance {
         return version.to_owned();
     }
     let source = SourceState::from_str_or_unknown(state).as_str();
@@ -439,7 +447,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
             crate::runner::version(),
             env!("IX_FLOW_SOURCE_SHORT"),
             env!("IX_FLOW_SOURCE_STATE"),
-            args.has("json"),
+            args.has("provenance"),
         );
         say!(&mut *io.out, "{report}");
         return Ok(Outcome::Ok);
