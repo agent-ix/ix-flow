@@ -363,7 +363,7 @@ fn with_no_override_state_lives_under_the_home_directory() {
     assert!(home.root().join(".ix/flows/instances/d.json").exists());
 }
 
-#[trace("FR-002-AC-4")]
+#[trace("FR-002-AC-4", "FR-023-AC-15")]
 #[test]
 fn version_help_and_config_root() {
     let project = Project::new();

@@ -95,16 +95,16 @@ openQuestions, events, stateVersion, skillPath?`.
 
 Stated requirements that the frozen source does not meet as written:
 
-| Requirement    | Behaviour of the frozen source                                                      | Native runner              |
-| -------------- | ----------------------------------------------------------------------------------- | -------------------------- |
-| FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`              | same                       |
-| FR-009-AC-3    | `add-item` refuses a system-owned type even while it is empty; only a host seeds it | same                       |
-| FR-011-AC-4    | `--json` errors exit 0                                                              | exits non-zero (FR-023)    |
-| FR-011         | `transitions_available` is always empty                                             | same                       |
+| Requirement    | Behaviour of the frozen source                                                      | Native runner                                |
+| -------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| FR-006, FR-014 | `full-auto` clears a `hitl` default gate and records `gate.auto_acked`              | same                                         |
+| FR-009-AC-3    | `add-item` refuses a system-owned type even while it is empty; only a host seeds it | same                                         |
+| FR-011-AC-4    | `--json` errors exit 0                                                              | exits non-zero (FR-023)                      |
+| FR-011         | `transitions_available` is always empty                                             | same                                         |
 | FR-002         | the CLI reads no environment or config file for its settings                        | reads `IX_FLOW_*` directories (FR-023-AC-16) |
-| FR-005-AC-4    | a `terminal` phase with outgoing transitions is accepted                            | same                       |
-| FR-021         | no writer lock: two processes can both pass the version check and lose a write      | lock held across the check |
-| FR-015-AC-2    | custom invariants load from `scripts/invariants.js`                                 | loaded with Node           |
+| FR-005-AC-4    | a `terminal` phase with outgoing transitions is accepted                            | same                                         |
+| FR-021         | no writer lock: two processes can both pass the version check and lose a write      | lock held across the check                   |
+| FR-015-AC-2    | custom invariants load from `scripts/invariants.js`                                 | loaded with Node                             |
 
 Behaviour with no requirement before this record (inferred): `progress`,
 `--gate-mode`, `--gate`, `ack --kind` (accepted and ignored), the `resume`
