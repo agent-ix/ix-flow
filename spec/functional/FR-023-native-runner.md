@@ -52,6 +52,44 @@ a recorded old-against-new comparison passes.
 | FR-023-AC-15 | `--version`, `-v` and `version` print the version, then the short source revision the build was made from in parentheses, with `, dirty` appended for a modified tree; an unresolved revision reads `unknown` | Test |
 | FR-023-AC-16 | The state directory is resolved as flag (`--state-dir`, then `--config-root`/flows), then environment (`IX_FLOW_STATE_DIR`, then `IX_FLOW_CONFIG_ROOT`/flows), then `~/.ix/flows`; a set but empty variable is refused. No configuration file is read | Test |
 
+## Exit statuses
+
+| Status | Outcome    | When                                                                                       |
+| ------ | ---------- | ------------------------------------------------------------------------------------------ |
+| 0      | `Ok`       | success, help, version, deferred gate                                                      |
+| 1      | `Partial`  | `verify` found a broken chain; the result is complete                                      |
+| 2      | `Refused`  | a stated workflow rule refused the command                                                 |
+| 3      | `Invalid`  | usage error, unreadable or unsafe input, invalid run id                                    |
+| 4      | `Internal` | a file or stored-data failure, a failed evaluator process, or the program could not finish |
+
+Under `--json` a refused, invalid or internal result that has an error code still
+writes its envelope to stdout (FR-011); the status says it is not a success.
+
+## Differences from the TypeScript runner
+
+Each difference from the TypeScript runner 0.3.5 is intended, and is either
+listed here or under Differences decided in
+[the interface record](../../docs/rust-port.md).
+
+| TypeScript 0.3.5                        | Native runner                              | Reason                        |
+| --------------------------------------- | ------------------------------------------ | ----------------------------- |
+| every failure and usage error exits 1   | 2, 3 or 4 by cause                         | shared exit contract          |
+| a broken chain exits 0                  | exits 1                                    | shared exit contract          |
+| `--json` errors exit 0                  | exits non-zero                             | FR-011-AC-4                   |
+| `--version` prints the version alone    | adds the source revision                   | shared provenance contract    |
+| no environment variable names the state | `IX_FLOW_STATE_DIR`, `IX_FLOW_CONFIG_ROOT` | shared precedence order       |
+| no writer lock                          | lock held across the version check         | FR-021                        |
+| in-process JavaScript plugin registry   | registry only through `./host`             | the runner is a native binary |
+
+## What stays in JavaScript
+
+The released package holds no TypeScript runner. It holds the launcher (the npm
+update offer, then the native binary), the `./host` bridge for hosts that pass
+JavaScript values, and `invariants.mjs`, which runs a skill's
+`scripts/invariants.js`. The agent hooks and workflow assets call the `ix-flow`
+command and need nothing more. The TypeScript runner sources stay in the
+repository as the reference of the comparison.
+
 ## Dependencies
 
 - **Upstream**: [FR-011](./FR-011-result-envelope.md), [FR-012](./FR-012-local-instance-store.md), [FR-013](./FR-013-event-log-and-integrity.md)
