@@ -3,6 +3,7 @@
 mod common;
 
 use common::{cli, repo, Project};
+use ix_flow::envelope::RunState;
 use ix_flow::event::{Actor, ActorKind};
 use ix_flow::runner::{CreateInput, Runner};
 use ix_trace_rs::trace;
@@ -428,7 +429,7 @@ fn concurrent_writers_keep_every_accepted_write() {
                             let result =
                                 runner.add_item("r", "note", &json!({ "id": format!("{n}-{i}") }));
                             assert!(
-                                result.ok() || result.state() == "concurrency_conflict",
+                                result.ok() || result.state() == RunState::ConcurrencyConflict,
                                 "{:?}",
                                 result.error()
                             );
