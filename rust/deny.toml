@@ -12,21 +12,12 @@ ignore = [
 version = 2
 confidence-threshold = 0.93
 allow = [
+  "AGPL-3.0-or-later",
   "Apache-2.0",
   "MIT",
   "Unicode-3.0",
   "Zlib",
 ]
-
-# These two crates are AGPL while this package is MIT: ix-flow is to be
-# relicensed to AGPL before it is released with ix-cli-kit linked in.
-[[licenses.exceptions]]
-crate = "ix-cli-kit"
-allow = ["AGPL-3.0-or-later"]
-
-[[licenses.exceptions]]
-crate = "ix-trace-rs"
-allow = ["AGPL-3.0-or-later"]
 
 [bans]
 multiple-versions = "warn"

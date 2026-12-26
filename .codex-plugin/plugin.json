@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/agent-ix/ix-flow",
   "repository": "https://github.com/agent-ix/ix-flow",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "keywords": ["workflows", "agents", "state-machines", "planning"],
   "skills": "./skills/",
   "hooks": "./hooks/codex-hooks.json",
