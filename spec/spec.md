@@ -35,9 +35,6 @@ share one authoritative definition of done.
 
 ### Out of Scope
 
-- Runtime context only — config-root resolution and flag-over-env-over-config precedence —
-  is delegated to `@agent-ix/ix-cli-core`. The workflow engine itself is vendored here,
-  not delegated.
 - Generic business-process modelling; `ix-flow` is an agent workflow runner, not a BPM or
   automation engine ([NFR-004](./nonfunctional/NFR-004-runner-positioning.md)).
 
@@ -45,9 +42,8 @@ share one authoritative definition of done.
 
 ### System Description
 
-`ix-flow` parses a command and global flags, configures the runtime context against a
-config root (default `~/.ix`) via `@agent-ix/ix-cli-core`, and delegates lifecycle
-operations to a vendored `WorkflowCommandRunner`. Runs are created from a registered
+`ix-flow` parses a command and global flags, resolves its state directory against a
+config root (default `~/.ix`), and runs lifecycle operations in its own workflow runner. Runs are created from a registered
 definition name (name mode) or a path-mode skill directory (`--path`), pinned to the
 definition's content hash, and persisted as an append-only, SHA-256 hash-chained event log
 under `~/.ix/flows`. Commands inspect and advance runs, defer at human gates, record
@@ -101,4 +97,4 @@ and is covered in `matrix.md`.
 - ISO/IEC/IEEE 29148 — Requirements engineering.
 - ISO/IEC 25010 — Product quality model (non-functional attributes).
 - The `ix-flow` source repository, `README.md`, and `docs/guide.md`.
-- Runtime dependencies: `@agent-ix/ix-cli-core`, `yaml`, and `zod`.
+- Runtime dependencies: `cross-spawn`, `yaml`, and `zod`.
