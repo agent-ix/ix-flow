@@ -3,8 +3,7 @@ import { z } from "zod";
 export const WORKFLOW_PLUGIN_ID = "workflow";
 
 /**
- * Package name used by host CLIs when registering this plugin's
- * `ixSchema` via `@agent-ix/ix-cli-core`.
+ * Package name used by host CLIs when registering this plugin's `ixSchema`.
  *
  * Plugin install/load identity is the npm package name (FR-025 revised).
  * The short `WORKFLOW_PLUGIN_ID` is the config/secrets namespace exposed
@@ -32,7 +31,7 @@ export const WorkflowPluginSecretsSchema: [] = [];
 
 /**
  * Named-export convention for the host's `init` hook to walk.
- * See FR-025 (revised) and `@agent-ix/ix-cli-core` → `IxPluginSchema`.
+ * See FR-025 (revised).
  */
 export const ixSchema = {
   id: WORKFLOW_PLUGIN_ID,

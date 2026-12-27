@@ -1,11 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
-import {
-  configureRuntimeContext,
-  maybeOfferUpdate,
-} from "@agent-ix/ix-cli-core";
 import {
   GateModeSchema,
   type GateMode,
@@ -69,22 +65,6 @@ export async function main(argv: string[]): Promise<void> {
 
   const configRoot =
     stringFlag(parsed, "config-root") ?? join(homedir(), ".ix");
-  configureRuntimeContext({
-    configRoot,
-    configNamespace: "ix",
-    projectConfigRoot: resolve(process.cwd(), ".ix"),
-    projectConfigEnabled: parsed.flags["no-project-config"] !== true,
-  });
-
-  // Offer a newer published ix-flow (throttled, interactive-only, silent under
-  // --json / CI / non-TTY). Never blocks or throws.
-  if (parsed.flags.json !== true) {
-    await maybeOfferUpdate({
-      packageName: "@agent-ix/ix-flow",
-      currentVersion: packageVersion(),
-    });
-  }
-
   const runner = new WorkflowCommandRunner({
     config: {
       stateDir: stringFlag(parsed, "state-dir") ?? join(configRoot, "flows"),

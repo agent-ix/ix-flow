@@ -12,9 +12,6 @@ importers:
 
   .:
     dependencies:
-      '@agent-ix/ix-cli-core':
-        specifier: ^0.12.0
-        version: 0.12.0
       cross-spawn:
         specifier: ^7.1.2
         version: 7.1.2

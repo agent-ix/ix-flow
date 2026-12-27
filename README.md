@@ -184,7 +184,8 @@ pnpm test
 pnpm run lint
 ```
 
-This package builds on `@agent-ix/ix-cli-core` from the standalone `ix-cli-core` repo.
+The released runner is the Rust program under `rust/`, built on
+[`ix-cli-kit`](https://github.com/agent-ix/ix-cli-kit).
 
 ### Evals
 

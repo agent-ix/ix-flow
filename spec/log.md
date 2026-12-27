@@ -8,6 +8,10 @@ description: "Chronological log of structural changes to this bundle."
 
 ## History
 
+- **2026-12-27** — The update offer moved into the native runner
+  ([FR-023](./functional/FR-023-native-runner.md), AC-17 and AC-18) and the
+  package dropped `@agent-ix/ix-cli-core`;
+  [FR-002](./functional/FR-002-runtime-context-and-flags.md) follows.
 - **2026-12-23** — Added [FR-023](./functional/FR-023-native-runner.md) for the native runner.
 - **2026-06-17** — Atomicity pass from spec-review: split the multi-capability FRs into
   one-capability-per-FR. [FR-004](./functional/FR-004-inspect-runs.md) now covers `status` only, with [FR-017](./functional/FR-017-resume-a-run.md) (`resume`) and [FR-018](./functional/FR-018-query-run-history.md)

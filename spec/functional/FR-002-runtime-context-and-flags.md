@@ -11,13 +11,10 @@ relationships:
 
 ## Description
 
-The CLI SHALL configure its runtime context through `@agent-ix/ix-cli-core`
-by calling `configureRuntimeContext` with `configRoot` (default `~/.ix`),
-`configNamespace` `ix`, `projectConfigRoot` `.ix`, and a
-`projectConfigEnabled` flag.
+The CLI SHALL take its settings from command-line flags, with the directory
+precedence of [FR-023](./FR-023-native-runner.md) (FR-023-AC-16).
 
-The CLI SHALL resolve configuration values with flag-over-environment-over-
-config precedence. The CLI SHALL honor the global flags `--json`,
+The CLI SHALL honor the global flags `--json`,
 `--state-dir` (default `~/.ix/flows`), `--config-root` (default `~/.ix`),
 and `--no-project-config`. When `--json` is set, command output SHALL be
 emitted as a JSON envelope; otherwise output SHALL be human-readable.
@@ -26,11 +23,11 @@ emitted as a JSON envelope; otherwise output SHALL be human-readable.
 
 - Global flags: `--json`, `--state-dir`, `--config-root`,
   `--no-project-config`, `--version`, `--help`
-- Environment variables and configuration files resolved by ix-cli-core
+- The `IX_FLOW_STATE_DIR` and `IX_FLOW_CONFIG_ROOT` environment variables
 
 ## Outputs
 
-- A configured runtime context (config root, namespace, project-config state)
+- The resolved state directory
 - Human-readable output, or a JSON envelope when `--json` is set
 
 ## Acceptance Criteria
