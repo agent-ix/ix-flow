@@ -1,5 +1,6 @@
 name: Release
 
+# Manual only. Start it once, on the vX.Y.Z tag of the version in package.json.
 on:
   workflow_dispatch:
 
@@ -8,8 +9,77 @@ permissions:
   id-token: write # OIDC token for npm Trusted Publishing (no-op for token-based GH Packages)
 
 jobs:
+  # FR-024: before npm, so that a failure here publishes nothing.
+  native:
+    name: Build the native programs and the ix module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check that the ref is the tag of the package version
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version package.json)"
+          test "$REF" = "refs/tags/v$version" || { echo "::error::$REF is not the tag v$version of package.json" >&2; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the program of each platform
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo run --release --locked --example platforms
+          cargo run --release --locked -- __package-check ../native
+
+      - name: Archive the programs, package the module and write the checksums
+        run: |
+          set -euo pipefail
+          mkdir release
+          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+            tar -czf "release/ix-flow-v$VERSION-$platform.tar.gz" -C "native/$platform" ix-flow -C "$GITHUB_WORKSPACE" LICENSE
+          done
+          make module-package VERSION="$VERSION" MODULE_OUT=release
+          test "$(native/linux-x64/ix-flow --version)" = "$VERSION"
+          cd release
+          sha256sum -- *.tar.gz *.tar ix-index.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
   ci:
+    needs: native
     uses: agent-ix/nodejs-actions/.github/workflows/release.yml@main
     with:
       npm_registry: https://registry.npmjs.org
       trusted_publish: true
+
+  github-release:
+    name: Create the GitHub release
+    needs: [native, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release
+
+      # An existing release is never changed: this fails when the tag has one.
+      - name: Create the GitHub release with the programs and the module
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "ix-flow $TAG" --generate-notes release/*
