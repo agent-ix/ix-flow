@@ -66,6 +66,7 @@ module-package:
 	$(MODULE_TOOLS)/bin/ix-module-release package --version "$(VERSION)" --module module --out $(MODULE_OUT) \
 		linux/x86_64=$(MODULE_BINARIES)/linux-x64/ix-flow \
 		linux/aarch64=$(MODULE_BINARIES)/linux-arm64/ix-flow \
+		macos/x86_64=$(MODULE_BINARIES)/darwin-x64/ix-flow \
 		macos/aarch64=$(MODULE_BINARIES)/darwin-arm64/ix-flow
 
 .PHONY: ci

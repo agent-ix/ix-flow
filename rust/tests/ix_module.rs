@@ -34,7 +34,7 @@ fn the_manifest_claims_flow_and_passes_everything_through() {
         .collect();
     assert_eq!(
         platforms,
-        ["linux/x86_64", "linux/aarch64", "macos/aarch64"]
+        ["linux/x86_64", "linux/aarch64", "macos/x86_64", "macos/aarch64"]
     );
 }
 
@@ -80,6 +80,7 @@ fn module_package_packages_each_platform_with_the_pinned_tool() {
         "out",
         "linux/x86_64=native/linux-x64/ix-flow",
         "linux/aarch64=native/linux-arm64/ix-flow",
+        "macos/x86_64=native/darwin-x64/ix-flow",
         "macos/aarch64=native/darwin-arm64/ix-flow",
     ];
     assert_eq!(arguments, expected);
