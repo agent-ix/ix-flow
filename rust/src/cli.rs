@@ -19,6 +19,7 @@ use crate::instance::TargetRef;
 use crate::json;
 use crate::jsv;
 use crate::runner::{AckInput, CreateInput, Runner};
+use crate::store::check_id;
 
 const USAGE: &str = "ix-flow
 
@@ -239,6 +240,8 @@ struct Io<'a> {
     home: Option<PathBuf>,
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
+    /// Offers a newer release, given the config root.
+    offer: &'a mut dyn FnMut(&Path, &mut dyn Write),
 }
 
 /// Writes one result line. A reader that closed the pipe has what it wanted;
@@ -415,9 +418,23 @@ fn env_dir(name: &'static str) -> Result<Option<(&'static str, PathBuf)>, CliErr
     }
 }
 
+/// `--config-root`, then `IX_FLOW_CONFIG_ROOT`, then `~/.ix`.
+#[implements("FR-023-AC-16", "FR-023-AC-17")]
+fn config_root(flag: Option<&str>, named: Option<PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
+    flag.map(PathBuf::from)
+        .or(named)
+        .or_else(|| home.map(|home| home.join(".ix")))
+}
+
+/// The directories one invocation uses.
+struct Dirs {
+    state: PathBuf,
+    config: Option<PathBuf>,
+}
+
 /// Flag, then environment, then default. No configuration file is read.
 #[implements("FR-023-AC-16")]
-fn state_dir(args: &Args, home: Option<&Path>) -> Result<PathBuf, CliError> {
+fn directories(args: &Args, home: Option<&Path>) -> Result<Dirs, CliError> {
     let flows = |root: &str| PathBuf::from(root).join("flows");
     let flag = args
         .value("state-dir")
@@ -425,17 +442,17 @@ fn state_dir(args: &Args, home: Option<&Path>) -> Result<PathBuf, CliError> {
         .or_else(|| args.value("config-root").map(flows));
     // Both are read, so either one set but empty is refused.
     let named = env_dir("IX_FLOW_STATE_DIR")?;
-    let root = env_dir("IX_FLOW_CONFIG_ROOT")?;
-    let from_env = named.or_else(|| root.map(|(name, root)| (name, root.join("flows"))));
-    let default = home.map(|home| home.join(".ix").join("flows"));
-    resolve(
+    let root = env_dir("IX_FLOW_CONFIG_ROOT")?.map(|(_, root)| root);
+    let config = config_root(args.value("config-root"), root, home);
+    let state = resolve(
         flag.map(Some),
-        from_env.map(|(name, dir)| (name, Some(dir))),
+        named.map(|(name, dir)| (name, Some(dir))),
         None,
-        default,
+        config.as_ref().map(|root| root.join("flows")),
     )
     .value
-    .ok_or_else(|| usage("no home directory; pass --state-dir"))
+    .ok_or_else(|| usage("no home directory; pass --state-dir"))?;
+    Ok(Dirs { state, config })
 }
 
 #[implements("FR-002-AC-1", "FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
@@ -464,17 +481,15 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
             return Err(usage(format!("--{flag} must not be empty")));
         }
     }
-    let state_dir = state_dir(&args, io.home.as_deref())?;
-    let runner = Runner::new(io.cwd.clone(), &state_dir);
+    let dirs = directories(&args, io.home.as_deref())?;
+    let runner = Runner::new(io.cwd.clone(), &dirs.state);
+    let runner = &runner;
     let json_output = args.has("json");
-    if !json_output {
-        let root = args.value("config-root").map(PathBuf::from);
-        if let Some(root) = root.or_else(|| io.home.as_ref().map(|home| home.join(".ix"))) {
-            crate::update::offer(&root, crate::runner::version(), io.err);
-        }
-    }
 
-    let envelope = match command {
+    // Every argument is read before anything else happens, so a command line
+    // that is refused is offered no update.
+    let mut usable = true;
+    let action: Box<dyn FnOnce() -> Envelope + '_> = match command {
         "run" => {
             if args.positionals.len() > 2 {
                 return Err(usage(format!(
@@ -491,7 +506,7 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
                 .value("gate-mode")
                 .map(|m| gate_mode(m, "--gate-mode"))
                 .transpose()?;
-            runner.create(&CreateInput {
+            let input = CreateInput {
                 id: args.value("id").map(str::to_owned),
                 definition_name: flow.cloned(),
                 name: args.value("name").map(str::to_owned).or(flow.cloned()),
@@ -507,57 +522,73 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
                 skill_path: path.map(PathBuf::from),
                 gate_mode,
                 gates: gate_overrides(&args)?,
-            })
+            };
+            Box::new(move || runner.create(&input))
         }
         "status" | "resume" | "progress" | "verify" | "history" => {
             let [id] = positionals(&args, command, "<run-id>")?;
-            match command {
+            Box::new(move || match command {
                 "progress" => runner.progress(id),
                 "verify" => runner.verify(id),
                 "history" => runner.history(id),
                 _ => runner.status(id),
-            }
+            })
         }
         "advance" => {
             let [id, phase] = positionals(&args, command, "<run-id> <phase>")?;
-            runner.advance(id, phase)
+            Box::new(move || runner.advance(id, phase))
         }
         "ack" => {
             let [id, token] = positionals(&args, command, "<run-id> <token>")?;
-            runner.ack(
-                id,
-                &AckInput {
-                    token: token.to_owned(),
-                    reviewer: args.value("reviewer").map(str::to_owned),
-                    note: args.value("note").map(str::to_owned),
-                },
-            )
+            let input = AckInput {
+                token: token.to_owned(),
+                reviewer: args.value("reviewer").map(str::to_owned),
+                note: args.value("note").map(str::to_owned),
+            };
+            Box::new(move || runner.ack(id, &input))
         }
         "record-answers" => {
             let [id, interview] = positionals(&args, command, "<run-id> <interview-id>")?;
             let Value::Object(answers) = json_flag(&args, "answers", command)? else {
                 return Err(usage("record-answers --answers must be a JSON object"));
             };
-            runner.record_answers(id, interview, &answers, args.has("merge"))
+            let merge = args.has("merge");
+            Box::new(move || runner.record_answers(id, interview, &answers, merge))
         }
         "recipe" => {
             let [id, name] = positionals(&args, command, "<run-id> <recipe-name>")?;
-            runner.run_recipe(id, name)
+            Box::new(move || runner.run_recipe(id, name))
         }
         "add-item" => {
             let [id, item_type] = positionals(&args, command, "<run-id> <type>")?;
-            runner.add_item(id, item_type, &json_flag(&args, "item", command)?)
+            let value = json_flag(&args, "item", command)?;
+            usable = value.is_object();
+            Box::new(move || runner.add_item(id, item_type, &value))
         }
         "update-item" => {
             let [id, item_type, item] = positionals(&args, command, "<run-id> <type> <item-id>")?;
-            runner.update_item(id, item_type, item, &json_flag(&args, "patch", command)?)
+            let patch = json_flag(&args, "patch", command)?;
+            usable = patch.is_object();
+            Box::new(move || runner.update_item(id, item_type, item, &patch))
         }
         "link-items" => {
             let [id] = positionals(&args, command, "<run-id>")?;
-            runner.link_items(id, &json_flag(&args, "link", command)?)
+            let link = json_flag(&args, "link", command)?;
+            Box::new(move || runner.link_items(id, &link))
         }
         other => return Err(usage(format!("unknown command {other}"))),
     };
+    let run_id = match command {
+        "run" => args.value("id"),
+        _ => args.positionals.get(1).map(String::as_str),
+    };
+    usable &= run_id.is_none_or(|id| check_id(id).is_ok());
+    if usable && !json_output {
+        if let Some(root) = &dirs.config {
+            (io.offer)(root, io.err);
+        }
+    }
+    let envelope = action();
     let code = emit(io, &envelope, json_output)?;
     if command == "resume" && !json_output {
         say!(
@@ -576,11 +607,15 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let mut offer = |root: &Path, err: &mut dyn Write| {
+        crate::update::offer(root, crate::runner::version(), err);
+    };
     let mut io = Io {
         cwd,
         home,
         out,
         err,
+        offer: &mut offer,
     };
     match dispatch(argv, &mut io) {
         Ok(outcome) => outcome.code(),
@@ -636,9 +671,77 @@ pub fn main_from_env() -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
     use ix_trace_rs::trace;
 
-    use super::version_report;
+    use super::{config_root, dispatch, version_report, Io};
+
+    /// The config roots `line` was offered an update with.
+    fn offered(home: &Path, line: &[&str]) -> Vec<PathBuf> {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut roots = Vec::new();
+        let mut offer = |root: &Path, _: &mut dyn Write| roots.push(root.to_owned());
+        let _ = dispatch(
+            line.iter().map(OsString::from).collect(),
+            &mut Io {
+                cwd: home.to_owned(),
+                home: Some(home.to_owned()),
+                out: &mut out,
+                err: &mut err,
+                offer: &mut offer,
+            },
+        );
+        roots
+    }
+
+    #[trace("FR-023-AC-17")]
+    #[test]
+    fn only_a_usable_command_line_without_json_is_offered_an_update() {
+        let home = tempfile::tempdir().expect("temporary directory");
+        let home = home.path();
+        let root = home.join("named").display().to_string();
+        assert_eq!(
+            offered(home, &["status", "absent", "--config-root", &root]),
+            [home.join("named")]
+        );
+        for line in [
+            &["status", "absent", "--json"][..],
+            &["--help"],
+            &["--version"],
+            &["stauts", "absent"],
+            &["status"],
+            &["status", "a", "b"],
+            &["status", "a/b"],
+            &["status", "absent", "--nope"],
+            &["run", "x", "--gate-mode", "nope"],
+            &["run", "x", "--gate", "a"],
+            &["run", "x", "--id", ".."],
+            &["record-answers", "r", "i", "--answers", "[]"],
+            &["add-item", "r", "t", "--item", "{"],
+            &["add-item", "r", "t", "--item", "1"],
+            &["update-item", "r", "t", "i", "--patch", "1"],
+            &["link-items", "r"],
+        ] {
+            assert!(offered(home, line).is_empty(), "{line:?}");
+        }
+    }
+
+    #[trace("FR-023-AC-16", "FR-023-AC-17")]
+    #[test]
+    fn the_config_root_is_the_flag_then_the_environment_then_the_home() {
+        let (home, named) = (Path::new("/h"), PathBuf::from("/env"));
+        let root = |flag, named| config_root(flag, named, Some(home));
+        assert_eq!(
+            root(Some("/flag"), Some(named.clone())),
+            Some("/flag".into())
+        );
+        assert_eq!(root(None, Some(named.clone())), Some(named.clone()));
+        assert_eq!(root(None, None), Some("/h/.ix".into()));
+        assert_eq!(config_root(None, Some(named.clone()), None), Some(named));
+    }
 
     #[trace("FR-023-AC-15")]
     #[test]

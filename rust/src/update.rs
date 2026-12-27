@@ -1,8 +1,9 @@
 //! The offer of a newer published `ix-flow` before a command runs.
 
+use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ix_cli_kit::self_update::{
@@ -23,14 +24,19 @@ const CONFIG: SelfUpdateConfig = SelfUpdateConfig {
 /// How long one registry check stands.
 const CHECK_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// One invocation's view of the check: where it is remembered, what runs now
-/// and how to reach the registry.
-struct Offer<'a> {
-    cache: &'a Path,
+/// What the offer depends on outside its cache: the process it runs in, the
+/// registry and the package manager.
+struct Host<'a> {
+    var: &'a dyn Fn(&str) -> Option<OsString>,
+    /// Whether stdin, stdout and stderr are each a terminal.
+    terminals: [bool; 3],
+    program: PathBuf,
     now_ms: i64,
-    current: &'a str,
     latest: &'a dyn Fn() -> Option<String>,
     install: &'a dyn Fn() -> Result<(), String>,
+    /// Hands the command to the program at the path, returning only on
+    /// failure.
+    restart: &'a dyn Fn(&Path, &str) -> String,
 }
 
 /// Offers a newer release to a person at a terminal running the npm
@@ -38,17 +44,9 @@ struct Offer<'a> {
 /// Nothing here fails the command.
 #[implements("FR-023-AC-17")]
 pub(crate) fn offer(config_root: &Path, current: &str, err: &mut dyn Write) {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if set("CI") || set("NO_UPDATE_NOTIFIER") || !terminal {
-        return;
-    }
     let Ok(program) = std::env::current_exe() else {
         return;
     };
-    if detect_source(&program) != InstallSource::Npm {
-        return;
-    }
     let npm = |check| {
         let opts = SelfUpdateOpts {
             check,
@@ -56,40 +54,81 @@ pub(crate) fn offer(config_root: &Path, current: &str, err: &mut dyn Write) {
         };
         run_for_source(&CONFIG, &opts, InstallSource::Npm)
     };
-    let offer = Offer {
-        cache: &config_root.join("cache").join("update-check.json"),
+    let host = Host {
+        var: &|name| std::env::var_os(name),
+        terminals: [
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        ],
+        program,
         now_ms: chrono::Utc::now().timestamp_millis(),
-        current,
         latest: &|| match npm(true).ok()?.action {
             Action::Checked { latest } => latest,
             _ => None,
         },
         install: &|| npm(false).map(|_| ()).map_err(|e| e.to_string()),
+        restart: &|program, installed| {
+            Command::new(program)
+                .args(std::env::args_os().skip(1))
+                .env("IX_FLOW_VERSION", installed)
+                .exec()
+                .to_string()
+        },
     };
-    let Some(installed) = ask(&offer, &mut std::io::stdin().lock(), err) else {
+    run_offer(
+        &host,
+        config_root,
+        current,
+        &mut std::io::stdin().lock(),
+        err,
+    );
+}
+
+#[implements("FR-023-AC-17")]
+fn run_offer(
+    host: &Host<'_>,
+    config_root: &Path,
+    current: &str,
+    input: &mut dyn BufRead,
+    err: &mut dyn Write,
+) {
+    let set = |name| (host.var)(name).is_some_and(|v| !v.is_empty());
+    if set("CI")
+        || set("NO_UPDATE_NOTIFIER")
+        || host.terminals.contains(&false)
+        || detect_source(&host.program) != InstallSource::Npm
+    {
+        return;
+    }
+    let cache = config_root.join("cache").join("update-check.json");
+    let Some(installed) = ask(host, &cache, current, input, err) else {
         return;
     };
     // The running file was replaced, so the new one takes over the command.
-    let failure = Command::new(&program)
-        .args(std::env::args_os().skip(1))
-        .env("IX_FLOW_VERSION", installed)
-        .exec();
+    let failure = (host.restart)(&host.program, &installed);
     let _ = writeln!(err, "could not restart after the update: {failure}");
 }
 
 /// The version installed, when one was offered, accepted and installed.
 #[implements("FR-023-AC-17")]
-fn ask(offer: &Offer<'_>, input: &mut dyn BufRead, err: &mut dyn Write) -> Option<String> {
-    let mut checks: Map<String, Value> = std::fs::read_to_string(offer.cache)
+fn ask(
+    host: &Host<'_>,
+    cache: &Path,
+    current: &str,
+    input: &mut dyn BufRead,
+    err: &mut dyn Write,
+) -> Option<String> {
+    let mut checks: Map<String, Value> = std::fs::read_to_string(cache)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     let previous = checks.get(PACKAGE);
     let checked = previous.and_then(|p| p.get("lastCheck")?.as_i64());
-    if checked.is_some_and(|at| offer.now_ms.saturating_sub(at) < CHECK_INTERVAL_MS) {
+    if checked.is_some_and(|at| host.now_ms.saturating_sub(at) < CHECK_INTERVAL_MS) {
         return None;
     }
-    let found = (offer.latest)();
+    let found = (host.latest)();
     // A failed check is remembered too, so it is not repeated on every command.
     let remembered = found.clone().unwrap_or_else(|| {
         previous
@@ -99,19 +138,19 @@ fn ask(offer: &Offer<'_>, input: &mut dyn BufRead, err: &mut dyn Write) -> Optio
     });
     checks.insert(
         PACKAGE.to_owned(),
-        json!({ "lastCheck": offer.now_ms, "latest": remembered }),
+        json!({ "lastCheck": host.now_ms, "latest": remembered }),
     );
     // A cache that cannot be written only means the next command checks again.
-    if let Some(parent) = offer.cache.parent() {
+    if let Some(parent) = cache.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(offer.cache, Value::Object(checks).to_string());
+    let _ = std::fs::write(cache, Value::Object(checks).to_string());
 
-    let latest = found.filter(|latest| newer(latest, offer.current))?;
+    let latest = found.filter(|latest| newer(latest, current))?;
     let _ = write!(
         err,
         "Update available: {PACKAGE} {} → {latest}. Update now? [Y/n] ",
-        offer.current
+        current
     );
     let _ = err.flush();
     let mut answer = String::new();
@@ -120,7 +159,7 @@ fn ask(offer: &Offer<'_>, input: &mut dyn BufRead, err: &mut dyn Write) -> Optio
     {
         return None;
     }
-    match (offer.install)() {
+    match (host.install)() {
         Ok(()) => Some(latest),
         Err(failure) => {
             let _ = writeln!(err, "update failed: {failure}");
@@ -146,71 +185,208 @@ fn newer(candidate: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
 
     use ix_trace_rs::trace;
 
-    use super::{ask, newer, Offer, CHECK_INTERVAL_MS};
+    use super::{newer, run_offer, Host, CHECK_INTERVAL_MS};
 
-    /// Asks once at `now_ms` with `answer` typed; returns what was installed,
-    /// what was shown and how often the registry was read.
-    fn once(
-        cache: &std::path::Path,
+    const INSTALLED: &str = "/usr/lib/node_modules/@agent-ix/ix-flow/dist/native/x/ix-flow";
+
+    /// One invocation: by default an npm installation on a terminal, asked
+    /// with a newer release published.
+    struct Case {
+        set: Option<&'static str>,
+        terminals: [bool; 3],
+        program: &'static str,
         now_ms: i64,
-        published: Option<&str>,
-        answer: &str,
-    ) -> (Option<String>, String, u32) {
-        let reads = Cell::new(0);
-        let offer = Offer {
-            cache,
-            now_ms,
-            current: "1.2.3",
+        published: Option<&'static str>,
+        answer: &'static str,
+        install: Result<(), &'static str>,
+    }
+
+    impl Default for Case {
+        fn default() -> Self {
+            Self {
+                set: None,
+                terminals: [true; 3],
+                program: INSTALLED,
+                now_ms: 1000,
+                published: Some("1.3.0"),
+                answer: "\n",
+                install: Ok(()),
+            }
+        }
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Seen {
+        reads: u32,
+        installs: u32,
+        restarts: Vec<(PathBuf, String)>,
+        shown: String,
+    }
+
+    fn once(root: &Path, case: Case) -> Seen {
+        let (reads, installs) = (Cell::new(0), Cell::new(0));
+        let restarts = RefCell::new(Vec::new());
+        let host = Host {
+            var: &|name| (case.set == Some(name)).then(|| OsString::from("1")),
+            terminals: case.terminals,
+            program: case.program.into(),
+            now_ms: case.now_ms,
             latest: &|| {
                 reads.set(reads.get() + 1);
-                published.map(str::to_owned)
+                case.published.map(str::to_owned)
             },
-            install: &|| Ok(()),
+            install: &|| {
+                installs.set(installs.get() + 1);
+                case.install.map_err(str::to_owned)
+            },
+            restart: &|program, installed| {
+                restarts
+                    .borrow_mut()
+                    .push((program.to_owned(), installed.to_owned()));
+                "stand-in".to_owned()
+            },
         };
         let mut shown = Vec::new();
-        let installed = ask(&offer, &mut answer.as_bytes(), &mut shown);
-        (
-            installed,
-            String::from_utf8_lossy(&shown).into(),
-            reads.get(),
-        )
+        run_offer(
+            &host,
+            root,
+            "1.2.3",
+            &mut case.answer.as_bytes(),
+            &mut shown,
+        );
+        Seen {
+            reads: reads.get(),
+            installs: installs.get(),
+            restarts: restarts.take(),
+            shown: String::from_utf8_lossy(&shown).into(),
+        }
+    }
+
+    fn root() -> tempfile::TempDir {
+        tempfile::tempdir().expect("temporary directory")
     }
 
     #[trace("FR-023-AC-17")]
     #[test]
-    fn a_newer_release_is_offered_once_a_day_and_installed_on_yes() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let cache = directory.path().join("cache/update-check.json");
-
-        let (installed, shown, reads) = once(&cache, 1000, Some("1.3.0"), "\n");
-        assert_eq!(installed.as_deref(), Some("1.3.0"));
-        assert!(shown.contains("1.2.3 → 1.3.0. Update now? [Y/n]"));
-        assert_eq!(reads, 1);
-
-        let within = once(&cache, 999 + CHECK_INTERVAL_MS, Some("1.3.0"), "y\n");
-        assert_eq!(within, (None, String::new(), 0));
-
-        let after = once(&cache, 1000 + CHECK_INTERVAL_MS, Some("1.3.0"), "n\n");
-        assert_eq!((after.0, after.2), (None, 1));
+    fn an_accepted_update_is_installed_and_takes_over_the_command() {
+        let root = root();
+        let seen = once(root.path(), Case::default());
+        assert!(seen.shown.contains("1.2.3 → 1.3.0. Update now? [Y/n]"));
+        assert_eq!(seen.installs, 1);
+        assert_eq!(seen.restarts, [(INSTALLED.into(), "1.3.0".to_owned())]);
+        assert!(root.path().join("cache/update-check.json").is_file());
     }
 
     #[trace("FR-023-AC-17")]
     #[test]
-    fn nothing_is_installed_without_a_newer_release_and_an_answer() {
-        let directory = tempfile::tempdir().expect("temporary directory");
+    fn a_failed_install_is_reported_and_the_command_goes_on() {
+        let root = root();
+        let seen = once(
+            root.path(),
+            Case {
+                install: Err("no permission"),
+                ..Case::default()
+            },
+        );
+        assert!(seen.shown.contains("update failed: no permission"));
+        assert!(seen.restarts.is_empty());
+    }
+
+    #[trace("FR-023-AC-17")]
+    #[test]
+    fn nothing_is_read_or_written_outside_an_npm_installation_on_a_terminal() {
+        for (name, case) in [
+            (
+                "ci",
+                Case {
+                    set: Some("CI"),
+                    ..Case::default()
+                },
+            ),
+            (
+                "opted out",
+                Case {
+                    set: Some("NO_UPDATE_NOTIFIER"),
+                    ..Case::default()
+                },
+            ),
+            (
+                "stdin",
+                Case {
+                    terminals: [false, true, true],
+                    ..Case::default()
+                },
+            ),
+            (
+                "stdout",
+                Case {
+                    terminals: [true, false, true],
+                    ..Case::default()
+                },
+            ),
+            (
+                "stderr",
+                Case {
+                    terminals: [true, true, false],
+                    ..Case::default()
+                },
+            ),
+            (
+                "cargo",
+                Case {
+                    program: "/h/.cargo/bin/ix-flow",
+                    ..Case::default()
+                },
+            ),
+        ] {
+            let root = root();
+            assert_eq!(once(root.path(), case), Seen::default(), "{name}");
+            assert!(!root.path().join("cache").exists(), "{name}");
+        }
+    }
+
+    #[trace("FR-023-AC-17")]
+    #[test]
+    fn the_registry_is_read_once_a_day() {
+        let root = root();
+        let at = |now_ms| {
+            let case = Case {
+                now_ms,
+                answer: "n\n",
+                ..Case::default()
+            };
+            once(root.path(), case).reads
+        };
+        assert_eq!(at(1000), 1);
+        assert_eq!(at(999 + CHECK_INTERVAL_MS), 0);
+        assert_eq!(at(1000 + CHECK_INTERVAL_MS), 1);
+    }
+
+    #[trace("FR-023-AC-17")]
+    #[test]
+    fn nothing_is_installed_without_a_newer_release_and_a_yes() {
         for (name, published, answer) in [
             ("same", Some("1.2.3"), "y\n"),
             ("unreachable", None, "y\n"),
-            ("closed-input", Some("2.0.0"), ""),
+            ("closed input", Some("2.0.0"), ""),
+            ("no", Some("2.0.0"), "n\n"),
         ] {
-            let cache = directory.path().join(name);
-            assert_eq!(once(&cache, 1000, published, answer).0, None, "{name}");
+            let root = root();
+            let case = |now_ms| Case {
+                published,
+                answer,
+                now_ms,
+                ..Case::default()
+            };
+            assert_eq!(once(root.path(), case(1000)).installs, 0, "{name}");
             // Every outcome is remembered for the day.
-            assert_eq!(once(&cache, 1001, published, answer).2, 0, "{name}");
+            assert_eq!(once(root.path(), case(1001)).reads, 0, "{name}");
         }
     }
 
