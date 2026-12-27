@@ -25,8 +25,8 @@ that `ix flow <arguments>` runs that program on a machine without another
 - `module/ix-module.toml` SHALL claim the `flow` root with one passthrough route
   to `bin/ix-flow`, so that `ix` passes every argument, stream and the exit status
   through. `ix flow --help` shows the module's help, which is the rule of the host.
-- The platforms are `linux/x86_64`, `linux/aarch64` and `macos/aarch64`. The npm
-  package also runs on macOS x86_64.
+- The platforms are `linux/x86_64`, `linux/aarch64`, `macos/x86_64`
+  and `macos/aarch64`, the same as those of the npm package.
 - `make module-package VERSION=<X.Y.Z>` SHALL write each package and
   `ix-index.json` with the `ix-module-release` tool of quire-cli at a full commit,
   so that one package format and one digest exist. It SHALL stop when no version is
@@ -45,7 +45,7 @@ that `ix flow <arguments>` runs that program on a machine without another
 
 | ID          | Criteria                                                                                                                                                                                           | Verification  |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| FR-024-AC-1 | The checked-in manifest names `agent-ix/flow`, claims `flow` with one passthrough route to `bin/ix-flow` at the root, and names the three platforms.                                               | Test          |
+| FR-024-AC-1 | The checked-in manifest names `agent-ix/flow`, claims `flow` with one passthrough route to `bin/ix-flow` at the root, and names the four platforms.                                               | Test          |
 | FR-024-AC-2 | `make module-package` installs `ix-module-release` at a full commit and runs `package` with one native program for each platform of the manifest, and no other. It stops when no version is given. | Test          |
 | FR-024-AC-3 | The release workflow has the manual trigger alone and refuses a ref that is not the tag of the package version. The npm publication waits for the module, and the GitHub release waits for both.   | Test          |
 | FR-024-AC-4 | On a machine without `ix-flow` on `PATH`, `ix flow --version` prints the released version, and a run started with the npm program resumes with `ix flow`.                                          | Demonstration |
