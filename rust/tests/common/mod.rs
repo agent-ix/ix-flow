@@ -30,6 +30,13 @@ pub fn repo() -> PathBuf {
         .to_owned()
 }
 
+/// The version the npm package is released under.
+pub fn package_version() -> String {
+    let manifest = fs::read_to_string(repo().join("package.json")).expect("package.json");
+    let manifest: Value = serde_json::from_str(&manifest).expect("JSON");
+    manifest["version"].as_str().expect("version").to_owned()
+}
+
 pub fn cli(cwd: &Path, args: &[&str]) -> Run {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = ix_flow::cli::run(

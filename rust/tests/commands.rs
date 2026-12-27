@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{cli, repo, Project};
+use common::{cli, package_version, repo, Project};
 use ix_flow::envelope::RunState;
 use ix_flow::event::{Actor, ActorKind};
 use ix_flow::runner::{CreateInput, Runner};
@@ -374,7 +374,8 @@ fn version_help_and_config_root() {
         &["--version", "--json"],
     ] {
         // Quoin parses the whole output as a semantic version.
-        assert_eq!(cli(&project.root(), args).out, "0.3.5\n");
+        let expected = format!("{}\n", package_version());
+        assert_eq!(cli(&project.root(), args).out, expected);
     }
     let head = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -383,7 +384,7 @@ fn version_help_and_config_root() {
         .expect("git runs");
     let head = String::from_utf8(head.stdout).expect("utf-8");
     let report = cli(&project.root(), &["--version", "--provenance"]).json();
-    assert_eq!(report["version"], "0.3.5");
+    assert_eq!(report["version"], package_version());
     assert_eq!(report["revision"], head[..8]);
     assert_eq!(report["source"], env!("IX_FLOW_SOURCE_STATE"));
     for args in [&[][..], &["--help"], &["status", "-h"]] {
