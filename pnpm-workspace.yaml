@@ -3,7 +3,8 @@ minimumReleaseAgeExclude:
   - "@agent-ix/*"
 
 overrides:
-  # Transitive through @agent-ix/ix-cli-core > ix-ui-cli > ink.
+  # Transitive through the 0.3.5 comparison dev dependency > ix-cli-core >
+  # ix-ui-cli > ink.
   "ws@>=8.0.0 <8.23.0": "^8.23.0"
   "es-toolkit@>=1.26.0 <1.53.1": "~1.53.1"
 
@@ -13,5 +14,6 @@ updateConfig:
 
 auditConfig:
   ignoreGhsas:
-    # Remove when picomatch ships a patched release or @oclif/core drops picomatch; tracked by TL-445.
+    # Remove when picomatch ships a patched release or the 0.3.5 comparison dev
+    # dependency no longer brings @oclif/core; tracked by TL-445.
     - GHSA-fc5q-39xc-vjpf

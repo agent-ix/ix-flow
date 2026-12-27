@@ -120,8 +120,8 @@ JavaScript is used only where a JavaScript value has to be run:
   that. It is embedded in the program. `IX_FLOW_NODE` names the Node binary.
 - `src/native-host.ts` is the `./host` export: it holds a host's store, clock,
   ids, evaluators and batch providers.
-- `src/native-cli.ts` is the `.` export and the bin: the update offer, then the
-  native program.
+- `src/native-cli.ts` is the `.` export and the bin: it starts the native
+  program.
 - `src/binary.ts` finds `dist/native/<platform>-<arch>/` (`IX_FLOW_BINARY`
   overrides it) and passes the native program the running Node and the package
   version.

@@ -467,6 +467,12 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let state_dir = state_dir(&args, io.home.as_deref())?;
     let runner = Runner::new(io.cwd.clone(), &state_dir);
     let json_output = args.has("json");
+    if !json_output {
+        let root = args.value("config-root").map(PathBuf::from);
+        if let Some(root) = root.or_else(|| io.home.as_ref().map(|home| home.join(".ix"))) {
+            crate::update::offer(&root, crate::runner::version(), io.err);
+        }
+    }
 
     let envelope = match command {
         "run" => {
