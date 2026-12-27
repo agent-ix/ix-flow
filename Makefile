@@ -53,7 +53,7 @@ deny:
 # The ix module (FR-024): `ix flow` runs the native ix-flow. The package format,
 # digest and index come from ix-module-release of quire-cli. Build the programs
 # into native/ first (pnpm run build:platforms).
-IX_MODULE_RELEASE_REV ?= b9104a0b1f789e0452831a81945ed9b8580d51f8
+IX_MODULE_RELEASE_REV ?= d1fdda77cbed3b449ace09c0db282d60848cf353
 MODULE_BINARIES ?= native
 MODULE_OUT ?= rust/target/ix-module
 MODULE_TOOLS ?= $(CURDIR)/rust/target/module-tools
