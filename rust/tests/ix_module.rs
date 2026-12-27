@@ -1,11 +1,11 @@
 //! The `ix flow` module: its manifest, its packaging and its release.
-//! `ix-module-release` parses the manifest by the host's contract when it packages.
 
 mod common;
 
 use std::process::{Command, Output};
 
 use common::repo;
+use ix_module::manifest::{DispatchMode, ModuleManifest};
 use ix_trace_rs::trace;
 
 const MANIFEST: &str = include_str!("../../module/ix-module.toml");
@@ -14,18 +14,28 @@ const WORKFLOW: &str = include_str!("../../.github/workflows/release.yml");
 #[trace("FR-024-AC-1")]
 #[test]
 fn the_manifest_claims_flow_and_passes_everything_through() {
-    for line in [
-        "id = \"agent-ix/flow\"",
-        "platforms = [\"linux/x86_64\", \"linux/aarch64\", \"macos/aarch64\"]",
-        "root = \"flow\"",
-        "path = []",
-        "executable = { entrypoint = \"bin/ix-flow\", mode = \"passthrough\" }",
-    ] {
-        assert_eq!(MANIFEST.lines().filter(|found| *found == line).count(), 1);
-    }
-    for table in ["[[commands]]", "[[commands.routes]]"] {
-        assert_eq!(MANIFEST.matches(table).count(), 1, "{table}");
-    }
+    let manifest = ModuleManifest::parse(MANIFEST).expect("module manifest");
+    assert_eq!(manifest.id.to_string(), "agent-ix/flow");
+    let [command] = manifest.commands.as_slice() else {
+        panic!("one command");
+    };
+    let [route] = command.routes.as_slice() else {
+        panic!("one route");
+    };
+    assert_eq!(command.root, "flow");
+    assert!(route.path.is_empty());
+    assert_eq!(route.executable.entrypoint, "bin/ix-flow");
+    assert_eq!(route.executable.mode, DispatchMode::Passthrough);
+    let platforms: Vec<_> = manifest
+        .compatibility
+        .platforms
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        platforms,
+        ["linux/x86_64", "linux/aarch64", "macos/aarch64"]
+    );
 }
 
 /// `make module-package` with `arguments`.
