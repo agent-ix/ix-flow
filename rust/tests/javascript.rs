@@ -6,7 +6,7 @@ mod common;
 use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 
-use common::Project;
+use common::{package_version, Project};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -442,7 +442,8 @@ fn the_version_quoin_asks_for_is_bare() {
         .output()
         .expect("the program starts");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"0.3.5\n");
+    let expected = format!("{}\n", package_version());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
 #[trace("FR-023-AC-16")]

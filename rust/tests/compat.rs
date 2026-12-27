@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{cli, copy_tree, repo, Project};
+use common::{cli, copy_tree, package_version, repo, Project};
 use ix_flow::instance::Instance;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -26,8 +26,16 @@ fn read_commands_print_what_the_typescript_runner_printed() {
         let before = recorded("state/instances/ts-run.json");
         let run = cli(&dir, &[command, "ts-run", "--state-dir", "state", "--json"]);
         assert_eq!(run.code, 0, "{command}: {}", run.err);
-        // The recorded paths are relative to the directory of the recording.
-        assert_eq!(run.out, recorded(&format!("{command}.json")), "{command}");
+        // The recorded paths are relative to the directory of the recording. The
+        // runner prints its own version where the recording holds 0.3.5.
+        let recording = recorded(&format!("{command}.json"));
+        let version = "\"cli_version\": \"0.3.5\"";
+        assert_eq!(recording.matches(version).count(), 1, "{command}");
+        let expected = recording.replace(
+            version,
+            &format!("\"cli_version\": \"{}\"", package_version()),
+        );
+        assert_eq!(run.out, expected, "{command}");
         assert_eq!(recorded("state/instances/ts-run.json"), before);
     }
 }

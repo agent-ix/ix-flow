@@ -1,0 +1,16 @@
+manifest_version = 1
+id = "agent-ix/flow"
+# The release writer replaces this with the release version.
+version = "0.0.0"
+
+[compatibility]
+host = ">=0.1.0"
+platforms = ["linux/x86_64", "linux/aarch64", "macos/x86_64", "macos/aarch64"]
+
+[[commands]]
+root = "flow"
+
+[[commands.routes]]
+path = []
+help = "Run and resume Agent IX workflows"
+executable = { entrypoint = "bin/ix-flow", mode = "passthrough" }

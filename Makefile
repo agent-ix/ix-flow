@@ -50,6 +50,25 @@ rust-test:
 deny:
 	cd rust && $(CARGO) deny check
 
+# The ix module (FR-024): `ix flow` runs the native ix-flow. The package format,
+# digest and index come from ix-module-release of quire-cli. Build the programs
+# into native/ first (pnpm run build:platforms).
+IX_MODULE_RELEASE_REV ?= d1fdda77cbed3b449ace09c0db282d60848cf353
+MODULE_BINARIES ?= native
+MODULE_OUT ?= rust/target/ix-module
+MODULE_TOOLS ?= $(CURDIR)/rust/target/module-tools
+
+# make module-package VERSION=X.Y.Z
+.PHONY: module-package
+module-package:
+	@test -n "$(VERSION)" || { echo "name the version: make module-package VERSION=<X.Y.Z>"; exit 2; }
+	cd rust && $(CARGO) install --locked --git https://github.com/agent-ix/quire-cli --rev $(IX_MODULE_RELEASE_REV) --root $(MODULE_TOOLS) ix-module-release
+	$(MODULE_TOOLS)/bin/ix-module-release package --version "$(VERSION)" --module module --out $(MODULE_OUT) \
+		linux/x86_64=$(MODULE_BINARIES)/linux-x64/ix-flow \
+		linux/aarch64=$(MODULE_BINARIES)/linux-arm64/ix-flow \
+		macos/x86_64=$(MODULE_BINARIES)/darwin-x64/ix-flow \
+		macos/aarch64=$(MODULE_BINARIES)/darwin-arm64/ix-flow
+
 .PHONY: ci
 ci: rust-lint rust-test lint test deny
 
