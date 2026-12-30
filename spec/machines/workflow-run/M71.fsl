@@ -1,0 +1,254 @@
+// D-115 and D-116. The witness assumes one serialized owning compare and authenticated records.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Active, Advancing, AwaitingGate, Completed, Cancelled }
+enum LedgerRead { Missing, NoApplication, DeferredGate, GateReady, Applied, AppliedFinal, RefusalRecorded, ExpiryRecorded }
+enum GateProof { Acknowledged, AutoAcknowledged, Refused, Expired, Superseded, Proposed, Unknown }
+enum CustodyProof { Reconciled, Outstanding, Unknown }
+
+record Run {
+  phase: Phase;
+  sourcePin: Integer;
+  version: Integer;
+  advanceKey: Integer;
+  slotHeld: Boolean;
+  journalWrites: Integer;
+  phaseWrites: Integer;
+}
+record Mutation {
+  nextRun: Run;
+  emitsReservation: Boolean;
+  emitsAdvance: Boolean;
+}
+function flags using v(): Sequence<Boolean>[2, 2] pure { sequence[true, false] }
+function keyResult using v(r: Run): Mutation pure {
+  Mutation { nextRun: r, emitsReservation: false, emitsAdvance: false }
+}
+function reserve using v(r: Run, key: Integer, expectedVersion: Integer, qualified: Boolean): Mutation pure {
+  if r.phase = Phase::Active and qualified and key != 0 and key != r.advanceKey
+    and r.version = expectedVersion and not r.slotHeld then
+    Mutation {
+      nextRun: Run { sourcePin: r.sourcePin, phase: Phase::Advancing, version: r.version + 1, advanceKey: key, slotHeld: true,
+        journalWrites: r.journalWrites + 1, phaseWrites: r.phaseWrites },
+      emitsReservation: true, emitsAdvance: false
+    }
+  else keyResult(r)
+}
+function commitPhase using v(r: Run, key: Integer, expectedVersion: Integer, sameGate: Boolean, proof: GateProof, finalPhase: Boolean): Mutation pure {
+  if r.phase = Phase::Advancing and r.slotHeld and r.advanceKey != 0 and r.advanceKey = key
+      and r.version = expectedVersion and sameGate
+      and (proof = GateProof::Acknowledged or proof = GateProof::AutoAcknowledged) then
+    Mutation {
+      nextRun: Run { sourcePin: r.sourcePin, phase: (if finalPhase then Phase::Completed else Phase::Active),
+        version: r.version + 1, advanceKey: r.advanceKey, slotHeld: false, journalWrites: r.journalWrites,
+        phaseWrites: r.phaseWrites + 1 },
+      emitsReservation: false, emitsAdvance: true
+    }
+  else keyResult(r)
+}
+function project using v(r: Run, key: Integer, exactEvidence: Boolean, fact: LedgerRead): Mutation pure {
+  if r.phase != Phase::Advancing or not r.slotHeld or r.advanceKey = 0 or r.advanceKey != key
+    or not exactEvidence or fact = LedgerRead::Missing then keyResult(r)
+  else
+    let nextPhase: Phase =
+      if fact = LedgerRead::DeferredGate then Phase::AwaitingGate
+      else if fact = LedgerRead::GateReady then Phase::Advancing
+      else if fact = LedgerRead::AppliedFinal then Phase::Completed
+      else Phase::Active in
+    keyResult(Run { sourcePin: r.sourcePin, phase: nextPhase, version: r.version, advanceKey: r.advanceKey,
+      slotHeld: fact = LedgerRead::DeferredGate or fact = LedgerRead::GateReady,
+      journalWrites: r.journalWrites, phaseWrites: r.phaseWrites })
+}
+function controlAdmitted using v(supported: Boolean, ownerQualified: Boolean, custodySettled: Boolean): Boolean pure {
+  supported and ownerQualified and custodySettled
+}
+function checkRunBase using v(): Boolean pure {
+  let base: Run = Run { sourcePin: 22, phase: Phase::Active, version: 5, advanceKey: 0, slotHeld: false, journalWrites: 0, phaseWrites: 0 } in
+  let admitted: Mutation = reserve(base, 11, 5, true) in
+  let pending: Run = admitted.nextRun in
+  let finished: Mutation = commitPhase(pending, 11, 6, true, GateProof::Acknowledged, true) in
+  let settledAdvance: Run = project(pending, 11, true, LedgerRead::NoApplication).nextRun in
+  let facts: Sequence<LedgerRead>[6, 6] = sequence[LedgerRead::Missing, LedgerRead::NoApplication,
+    LedgerRead::DeferredGate, LedgerRead::GateReady, LedgerRead::Applied, LedgerRead::AppliedFinal] in
+  admitted.emitsReservation and pending.journalWrites = 1 and pending.phaseWrites = 0
+  and not reserve(pending, 11, 5, true).emitsReservation
+  and not reserve(pending, 12, 5, true).emitsReservation
+  and reserve(settledAdvance, 12, 6, true).emitsReservation
+  and not reserve(settledAdvance, 11, 6, true).emitsReservation
+  and not commitPhase(pending, 12, 6, true, GateProof::Acknowledged, true).emitsAdvance
+  and not commitPhase(pending, 11, 5, true, GateProof::Acknowledged, true).emitsAdvance
+  and not commitPhase(pending, 11, 6, false, GateProof::Acknowledged, true).emitsAdvance
+  and finished.emitsAdvance and finished.nextRun.phase = Phase::Completed and finished.nextRun.phaseWrites = 1
+  and not commitPhase(finished.nextRun, 11, 6, true, GateProof::Acknowledged, true).emitsAdvance
+  and forall(hasReservation in flags():
+    forall(matches in flags():
+      forall(verified in flags():
+        forall(fact in facts:
+          let state: Run = if hasReservation then pending else base in
+          let read: Mutation = project(state, (if matches then 11 else 12), verified, fact) in
+          let qualifies: Boolean = hasReservation and matches and verified and fact != LedgerRead::Missing in
+          not read.emitsAdvance and not read.emitsReservation
+          and read.nextRun.advanceKey = state.advanceKey and read.nextRun.journalWrites = state.journalWrites
+          and read.nextRun.phaseWrites = state.phaseWrites
+          and (not qualifies implies read.nextRun.phase = state.phase)
+          and ((read.nextRun.phase = Phase::AwaitingGate) = (qualifies and fact = LedgerRead::DeferredGate))
+          and ((read.nextRun.phase = Phase::Completed) = (qualifies and fact = LedgerRead::AppliedFinal))
+        )
+      )
+    )
+  )
+  and forall(capability in flags():
+    forall(authorized in flags():
+      forall(custodyDone in flags():
+        controlAdmitted(capability, authorized, custodyDone) = (capability and authorized and custodyDone)
+      )
+    )
+  )
+}
+
+record CancelResult {
+  nextRun: Run;
+  cancellationKey: Integer;
+  emitsCancellation: Boolean;
+}
+function cancelProposed using v(r: Run, expectedVersion: Integer, advance: Integer, requestKey: Integer,
+    gate: GateProof, supported: Boolean, ownerQualified: Boolean, exactBlocked: Boolean,
+    unapplied: Boolean, custody: CustodyProof, originalCancellation: Integer): CancelResult pure {
+  let accepted: Boolean = r.phase = Phase::Advancing and r.slotHeld and r.advanceKey = advance
+    and advance != 0 and requestKey != 0 and originalCancellation = 0 and expectedVersion = r.version
+    and gate = GateProof::Proposed and exactBlocked and unapplied
+    and controlAdmitted(supported, ownerQualified, custody = CustodyProof::Reconciled) in
+  CancelResult {
+    nextRun: (if accepted then Run { sourcePin: r.sourcePin, phase: Phase::Cancelled, version: r.version + 1,
+      advanceKey: r.advanceKey, slotHeld: false, journalWrites: r.journalWrites, phaseWrites: r.phaseWrites } else r),
+    cancellationKey: (if accepted then requestKey else originalCancellation),
+    emitsCancellation: accepted
+  }
+}
+
+function checkUnobservedGate using v(): Boolean pure {
+  let base: Run = Run { sourcePin: 22, phase: Phase::Active, version: 5, advanceKey: 0,
+    slotHeld: false, journalWrites: 0, phaseWrites: 0 } in
+  let pending: Run = reserve(base, 11, 5, true).nextRun in
+  let gateProofs: Sequence<GateProof>[7, 7] = sequence[GateProof::Acknowledged, GateProof::AutoAcknowledged,
+    GateProof::Refused, GateProof::Expired, GateProof::Superseded, GateProof::Proposed, GateProof::Unknown] in
+  let terminalReads: Sequence<LedgerRead>[2, 2] = sequence[LedgerRead::RefusalRecorded, LedgerRead::ExpiryRecorded] in
+  let custodys: Sequence<CustodyProof>[3, 3] = sequence[CustodyProof::Reconciled, CustodyProof::Outstanding, CustodyProof::Unknown] in
+  let cancelled: CancelResult = cancelProposed(pending, 6, 11, 55, GateProof::Proposed, true, true, true, true, CustodyProof::Reconciled, 0) in
+  let replayed: CancelResult = cancelProposed(cancelled.nextRun, 6, 11, 55, GateProof::Proposed, true, true, true, true, CustodyProof::Reconciled, 55) in
+  cancelled.emitsCancellation and cancelled.nextRun.phase = Phase::Cancelled and not cancelled.nextRun.slotHeld
+  and cancelled.nextRun.sourcePin = pending.sourcePin and cancelled.nextRun.advanceKey = pending.advanceKey
+  and cancelled.nextRun.phaseWrites = 0 and replayed.cancellationKey = 55 and not replayed.emitsCancellation
+  and forall(fact in terminalReads:
+    let settledOutcome: Run = project(pending, 11, true, fact).nextRun in
+    settledOutcome.phase = Phase::Active and settledOutcome.sourcePin = pending.sourcePin
+    and settledOutcome.advanceKey = 11 and not settledOutcome.slotHeld and settledOutcome.phaseWrites = 0
+    and project(settledOutcome, 11, true, LedgerRead::DeferredGate).nextRun.phase = Phase::Active
+    and project(pending, 99, true, fact).nextRun.phase = Phase::Advancing
+    and project(pending, 11, false, fact).nextRun.slotHeld
+    and project(cancelled.nextRun, 11, true, fact).nextRun.phase = Phase::Cancelled
+  )
+  and forall(proof in gateProofs:
+    forall(exactGate in flags():
+      forall(finalPhase in flags():
+        commitPhase(pending, 11, 6, exactGate, proof, finalPhase).emitsAdvance =
+          (exactGate and (proof = GateProof::Acknowledged or proof = GateProof::AutoAcknowledged))
+      )
+    )
+    and forall(appliedProof in flags():
+      forall(currentRevision in flags():
+        forall(custody in custodys:
+          cancelProposed(pending, (if currentRevision then 6 else 5), 11, 55, proof, true, true, true,
+            appliedProof, custody, 0).emitsCancellation =
+            (proof = GateProof::Proposed and appliedProof and currentRevision and custody = CustodyProof::Reconciled)
+        )
+      )
+    )
+  )
+}
+
+enum RunControl { Hold, Resume, Cancel }
+enum ControlAuthority { Allows, Denies, Unknown }
+enum Capability { Enabled, Unsupported, Unverified }
+enum RefusalCode { NoRefusal, Denied, AuthorityUnknown, Unsupported, CapabilityUnknown, StaleRevision, Inapplicable, CustodyPending, KeyConflict }
+
+record ControlResponse {
+  operation: RunControl;
+  reason: RefusalCode;
+  emitsControl: Boolean;
+  exposesRevision: Boolean;
+  includesCapabilityEvidence: Boolean;
+  includesPendingReservation: Boolean;
+}
+
+function controlResponse using v(op: RunControl, why: RefusalCode): ControlResponse pure {
+  ControlResponse {
+    operation: op, reason: why, emitsControl: false,
+    exposesRevision: why = RefusalCode::StaleRevision or why = RefusalCode::Inapplicable or why = RefusalCode::CustodyPending,
+    includesCapabilityEvidence: why = RefusalCode::Unsupported,
+    includesPendingReservation: why = RefusalCode::CustodyPending
+  }
+}
+
+function classifyControl using v(op: RunControl, qualifiedActor: ControlAuthority, capability: Capability,
+    sameRevision: Boolean, applicable: Boolean, custody: CustodyProof): ControlResponse pure {
+  let why: RefusalCode =
+    if qualifiedActor = ControlAuthority::Denies then RefusalCode::Denied
+    else if qualifiedActor = ControlAuthority::Unknown then RefusalCode::AuthorityUnknown
+    else if capability = Capability::Unsupported then RefusalCode::Unsupported
+    else if capability = Capability::Unverified then RefusalCode::CapabilityUnknown
+    else if not sameRevision then RefusalCode::StaleRevision
+    else if not applicable then RefusalCode::Inapplicable
+    else if custody != CustodyProof::Reconciled then RefusalCode::CustodyPending
+    else RefusalCode::NoRefusal in
+  controlResponse(op, why)
+}
+
+function replayControl using v(original: ControlResponse, caller: ControlAuthority, samePayload: Boolean): ControlResponse pure {
+  if caller = ControlAuthority::Denies then controlResponse(original.operation, RefusalCode::Denied)
+  else if caller = ControlAuthority::Unknown then controlResponse(original.operation, RefusalCode::AuthorityUnknown)
+  else if not samePayload then controlResponse(original.operation, RefusalCode::KeyConflict)
+  else original
+}
+
+function checkControlRefusals using v(): Boolean pure {
+  let controls: Sequence<RunControl>[3, 3] = sequence[RunControl::Hold, RunControl::Resume, RunControl::Cancel] in
+  let authorities: Sequence<ControlAuthority>[3, 3] = sequence[ControlAuthority::Allows, ControlAuthority::Denies, ControlAuthority::Unknown] in
+  let capabilities: Sequence<Capability>[3, 3] = sequence[Capability::Enabled, Capability::Unsupported, Capability::Unverified] in
+  let custodyOptions: Sequence<CustodyProof>[3, 3] = sequence[CustodyProof::Reconciled, CustodyProof::Outstanding, CustodyProof::Unknown] in
+  forall(op in controls:
+    forall(actor in authorities:
+      forall(capability in capabilities:
+        forall(revisionMatches in flags():
+          forall(applicable in flags():
+            forall(custody in custodyOptions:
+              let outcome: ControlResponse = classifyControl(op, actor, capability, revisionMatches, applicable, custody) in
+              let permitted: Boolean = actor = ControlAuthority::Allows in
+              let supported: Boolean = capability = Capability::Enabled in
+              let scoped: Boolean = permitted and supported and revisionMatches in
+              (outcome.reason = RefusalCode::Denied) = (actor = ControlAuthority::Denies)
+              and (outcome.reason = RefusalCode::AuthorityUnknown) = (actor = ControlAuthority::Unknown)
+              and (outcome.reason = RefusalCode::Unsupported) = (permitted and capability = Capability::Unsupported)
+              and (outcome.reason = RefusalCode::CapabilityUnknown) = (permitted and capability = Capability::Unverified)
+              and (outcome.reason = RefusalCode::StaleRevision) = (permitted and supported and not revisionMatches)
+              and (outcome.reason = RefusalCode::Inapplicable) = (scoped and not applicable)
+              and (outcome.reason = RefusalCode::CustodyPending) = (scoped and applicable and custody != CustodyProof::Reconciled)
+              and (outcome.reason = RefusalCode::NoRefusal) = (scoped and applicable and custody = CustodyProof::Reconciled)
+              and outcome.operation = op and not outcome.emitsControl
+              and outcome.exposesRevision = (permitted and supported and (not revisionMatches or not applicable or custody != CustodyProof::Reconciled))
+              and outcome.includesCapabilityEvidence = (outcome.reason = RefusalCode::Unsupported)
+              and outcome.includesPendingReservation = (outcome.reason = RefusalCode::CustodyPending)
+              and replayControl(outcome, ControlAuthority::Allows, true).reason = outcome.reason
+              and not replayControl(outcome, ControlAuthority::Allows, true).emitsControl
+              and replayControl(outcome, ControlAuthority::Allows, false).reason = RefusalCode::KeyConflict
+              and not replayControl(outcome, ControlAuthority::Denies, true).exposesRevision
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+function checkRun using v(): Boolean pure { checkRunBase() and checkUnobservedGate() and checkControlRefusals() }

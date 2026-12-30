@@ -1,0 +1,114 @@
+// D-117 and D-118. The witness assumes a serialized joint run/gate compare and an attributed clock.
+language "ix:native" edition "1-draft";
+profile v = "filament.value.complete/v1";
+
+enum Phase { Deferred, Shown, Approved, Refused, Expired }
+enum GateAction { Present, Approve, Refuse, Expire }
+enum Auth { PermittedHuman, Presenter, OwnerClock, AssignmentOnly, Unknown }
+enum BoundTime { Untimed, Before, AtOrAfter, Unknown }
+enum ParentControl { Live, HeldWithReservation, Cancelled, Unknown }
+record Parent { control: ParentControl; version: Integer; }
+enum Wire { None, Presented, Decided, Expired }
+
+record Gate {
+  phase: Phase;
+  version: Integer;
+  tokenLive: Boolean;
+  presentationProved: Boolean;
+}
+record Step {
+  gate: Gate;
+  publication: Wire;
+}
+function flags using v(): Sequence<Boolean>[2, 2] pure { sequence[true, false] }
+function unchanged using v(g: Gate): Step pure { Step { gate: g, publication: Wire::None } }
+function commitProtectedGate using v(g: Gate, expectedVersion: Integer, parent: Parent, expectedParent: Integer,
+    sameScope: Boolean, authenticated: Auth,
+    command: GateAction, timing: BoundTime, verifiedReceipt: Boolean, clockBound: Boolean): Step pure {
+  let isPending: Boolean = g.phase = Phase::Deferred or g.phase = Phase::Shown in
+  let liveParent: Boolean = parent.control = ParentControl::Live or parent.control = ParentControl::HeldWithReservation in
+  if not liveParent or parent.version != expectedParent or (not clockBound and timing != BoundTime::Untimed) or not isPending or not g.tokenLive or expectedVersion != g.version or not sameScope or not verifiedReceipt
+    then unchanged(g)
+  else if command = GateAction::Present and authenticated = Auth::Presenter and g.phase = Phase::Deferred
+      and (timing = BoundTime::Untimed or timing = BoundTime::Before) then
+    Step { gate: Gate { phase: Phase::Shown, version: g.version + 1, tokenLive: true, presentationProved: true },
+      publication: Wire::Presented }
+  else if command = GateAction::Expire and authenticated = Auth::OwnerClock and timing = BoundTime::AtOrAfter then
+    Step { gate: Gate { phase: Phase::Expired, version: g.version + 1, tokenLive: false,
+      presentationProved: g.presentationProved }, publication: Wire::Expired }
+  else if (command = GateAction::Approve or command = GateAction::Refuse)
+      and authenticated = Auth::PermittedHuman and (timing = BoundTime::Untimed or timing = BoundTime::Before) then
+    Step { gate: Gate { phase: (if command = GateAction::Approve then Phase::Approved else Phase::Refused),
+      version: g.version + 1, tokenLive: false, presentationProved: g.presentationProved }, publication: Wire::Decided }
+  else unchanged(g)
+}
+
+
+function commitGate using v(g: Gate, expectedVersion: Integer, sameScope: Boolean, authenticated: Auth,
+    command: GateAction, timing: BoundTime, verifiedReceipt: Boolean): Step pure {
+  commitProtectedGate(g, expectedVersion, Parent { control: ParentControl::Live, version: 21 }, 21,
+    sameScope, authenticated, command, timing, verifiedReceipt, true)
+}
+
+function checkGateBase using v(): Boolean pure {
+  let deferred: Gate = Gate { phase: Phase::Deferred, version: 5, tokenLive: true, presentationProved: false } in
+  let shown: Gate = commitGate(deferred, 5, true, Auth::Presenter, GateAction::Present, BoundTime::Before, true).gate in
+  let approved: Step = commitGate(deferred, 5, true, Auth::PermittedHuman, GateAction::Approve, BoundTime::Untimed, true) in
+  let expired: Step = commitGate(deferred, 5, true, Auth::OwnerClock, GateAction::Expire, BoundTime::AtOrAfter, true) in
+  let gates: Sequence<Gate>[2, 2] = sequence[deferred, shown] in
+  let auths: Sequence<Auth>[5, 5] = sequence[Auth::PermittedHuman, Auth::Presenter, Auth::OwnerClock, Auth::AssignmentOnly, Auth::Unknown] in
+  let commands: Sequence<GateAction>[4, 4] = sequence[GateAction::Present, GateAction::Approve, GateAction::Refuse, GateAction::Expire] in
+  let times: Sequence<BoundTime>[4, 4] = sequence[BoundTime::Untimed, BoundTime::Before, BoundTime::AtOrAfter, BoundTime::Unknown] in
+  approved.publication = Wire::Decided and approved.gate.phase = Phase::Approved and not approved.gate.presentationProved
+  and shown.phase = Phase::Shown and shown.presentationProved and shown.tokenLive
+  and expired.publication = Wire::Expired and not expired.gate.tokenLive
+  and commitGate(approved.gate, 5, true, Auth::PermittedHuman, GateAction::Refuse, BoundTime::Untimed, true).publication = Wire::None
+  and commitGate(expired.gate, 5, true, Auth::PermittedHuman, GateAction::Approve, BoundTime::Before, true).publication = Wire::None
+  and forall(g in gates:
+    forall(scopeMatches in flags():
+      forall(revisionMatches in flags():
+        forall(receipt in flags():
+          forall(authenticated in auths:
+            forall(command in commands:
+              forall(timing in times:
+                let actual: Step = commitGate(g, (if revisionMatches then g.version else 0), scopeMatches, authenticated, command, timing, receipt) in
+                let acceptedCompare: Boolean = scopeMatches and revisionMatches and receipt in
+                let wantsPresent: Boolean = command = GateAction::Present and authenticated = Auth::Presenter
+                  and g.phase = Phase::Deferred and (timing = BoundTime::Untimed or timing = BoundTime::Before) in
+                let wantsExpiry: Boolean = command = GateAction::Expire and authenticated = Auth::OwnerClock
+                  and timing = BoundTime::AtOrAfter in
+                let wantsHuman: Boolean = (command = GateAction::Approve or command = GateAction::Refuse)
+                  and authenticated = Auth::PermittedHuman and (timing = BoundTime::Untimed or timing = BoundTime::Before) in
+                ((actual.publication = Wire::Presented) = (acceptedCompare and wantsPresent))
+                and ((actual.publication = Wire::Expired) = (acceptedCompare and wantsExpiry))
+                and ((actual.publication = Wire::Decided) = (acceptedCompare and wantsHuman))
+                and (actual.publication != Wire::Presented implies actual.gate.presentationProved = g.presentationProved)
+                and (actual.publication = Wire::None implies actual.gate.version = g.version)
+                and ((actual.publication = Wire::Decided or actual.publication = Wire::Expired) implies not actual.gate.tokenLive)
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+}
+
+function checkParentFence using v(): Boolean pure {
+  let staleLocal: Gate = Gate { phase: Phase::Deferred, version: 5, tokenLive: true, presentationProved: false } in
+  let held: Parent = Parent { control: ParentControl::HeldWithReservation, version: 21 } in
+  let cancelled: Parent = Parent { control: ParentControl::Cancelled, version: 22 } in
+  let cmds: Sequence<GateAction>[4, 4] = sequence[GateAction::Present, GateAction::Approve, GateAction::Refuse, GateAction::Expire] in
+  commitProtectedGate(staleLocal, 5, held, 21, true, Auth::PermittedHuman, GateAction::Approve, BoundTime::Untimed, true, false).publication = Wire::Decided
+  and forall(cmd in cmds:
+    let principal: Auth = if cmd = GateAction::Expire then Auth::OwnerClock
+      else if cmd = GateAction::Present then Auth::Presenter else Auth::PermittedHuman in
+    let timing: BoundTime = if cmd = GateAction::Expire then BoundTime::AtOrAfter else BoundTime::Before in
+    commitProtectedGate(staleLocal, 5, held, 21, true, principal, cmd, timing, true, true).publication != Wire::None
+    and commitProtectedGate(staleLocal, 5, cancelled, 21, true, principal, cmd, timing, true, true).publication = Wire::None
+    and commitProtectedGate(staleLocal, 5, cancelled, 22, true, principal, cmd, timing, true, true).publication = Wire::None
+    and commitProtectedGate(staleLocal, 5, held, 21, true, principal, cmd, timing, true, false).publication = Wire::None
+  )
+}
+
+function checkGate using v(): Boolean pure { checkGateBase() and checkParentFence() }
