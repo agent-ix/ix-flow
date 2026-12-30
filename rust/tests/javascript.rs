@@ -280,7 +280,7 @@ fn header(platform: &str) -> Vec<u8> {
 #[test]
 fn publishing_needs_a_binary_for_every_platform() {
     let project = Project::new();
-    let platforms = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
+    let platforms = ["linux-x64", "linux-arm64", "darwin-arm64"];
     let place = |directory: &str, platform: &str| {
         let path = project.root().join("native").join(directory);
         std::fs::create_dir_all(&path).expect("directory");
@@ -294,11 +294,11 @@ fn publishing_needs_a_binary_for_every_platform() {
 
     // A binary of another architecture does not count, nor does an absent one.
     place("linux-arm64", "linux-x64");
-    std::fs::remove_file(project.root().join("native/darwin-x64/ix-flow")).expect("removed");
+    std::fs::remove_file(project.root().join("native/darwin-arm64/ix-flow")).expect("removed");
     let refused = check();
     assert_eq!(refused.status.code(), Some(1));
     let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(said.contains("linux-arm64, darwin-x64;"), "{said}");
+    assert!(said.contains("linux-arm64, darwin-arm64;"), "{said}");
 }
 
 #[trace("FR-002-AC-4")]

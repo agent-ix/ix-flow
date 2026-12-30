@@ -8,7 +8,7 @@ use std::path::Path;
 use ix_trace_rs::implements;
 
 /// The `<process.platform>-<process.arch>` directories a release carries.
-const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"];
+const PLATFORMS: [&str; 3] = ["linux-x64", "linux-arm64", "darwin-arm64"];
 
 fn bytes<const N: usize>(file: &mut File, at: u64) -> Option<[u8; N]> {
     let mut found = [0; N];
@@ -28,7 +28,7 @@ fn runs_on(path: &Path, platform: &str) -> Option<bool> {
                 && u16::from_le_bytes(bytes(&mut file, 18)?) == machine
         }
         "darwin" => {
-            let cpu: u32 = if arm { 0x0100_000C } else { 0x0100_0007 };
+            let cpu: u32 = 0x0100_000C;
             bytes(&mut file, 0)? == [0xCF, 0xFA, 0xED, 0xFE]
                 && u32::from_le_bytes(bytes(&mut file, 4)?) == cpu
         }

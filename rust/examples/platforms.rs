@@ -1,5 +1,5 @@
 //! Builds the binary of every platform the npm package runs on into `native/`,
-//! from one Linux or macOS host, so that publishing needs no runner of each
+//! from one Linux or Apple silicon host, so that publishing needs no runner of each
 //! platform. Zig links all of them, and needs no platform SDK.
 //!
 //! The host needs `rustup`, `curl`, `tar` with xz, and the network. The pinned
@@ -19,7 +19,7 @@ const ZIG: &str = "0.15.2";
 const ZIGBUILD: &str = "0.25.1";
 
 /// The hosts a release can be built on, with the digest of their Zig.
-const HOSTS: [(&str, &str, &str); 4] = [
+const HOSTS: [(&str, &str, &str); 3] = [
     (
         "linux",
         "x86_64",
@@ -32,11 +32,6 @@ const HOSTS: [(&str, &str, &str); 4] = [
     ),
     (
         "macos",
-        "x86_64",
-        "375b6909fc1495d16fc2c7db9538f707456bfc3373b14ee83fdd3e22b3d43f7f",
-    ),
-    (
-        "macos",
         "aarch64",
         "3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b",
     ),
@@ -44,10 +39,9 @@ const HOSTS: [(&str, &str, &str); 4] = [
 
 /// `<process.platform>-<process.arch>` and the Rust target built for it. Linux
 /// is linked statically, so it does not depend on the C library it lands on.
-const PLATFORMS: [(&str, &str); 4] = [
+const PLATFORMS: [(&str, &str); 3] = [
     ("linux-x64", "x86_64-unknown-linux-musl"),
     ("linux-arm64", "aarch64-unknown-linux-musl"),
-    ("darwin-x64", "x86_64-apple-darwin"),
     ("darwin-arm64", "aarch64-apple-darwin"),
 ];
 
@@ -78,7 +72,7 @@ fn zig(tools: &Path) -> Done<PathBuf> {
     let (os, arch, digest) = HOSTS
         .into_iter()
         .find(|(os, arch, _)| *os == env::consts::OS && *arch == env::consts::ARCH)
-        .ok_or("a release is built on Linux or macOS, x86_64 or aarch64")?;
+        .ok_or("a release is built on Linux x86_64 or aarch64, or macOS aarch64")?;
     let name = format!("zig-{arch}-{os}-{ZIG}");
     let zig = tools.join(&name).join("zig");
     if zig.exists() {
