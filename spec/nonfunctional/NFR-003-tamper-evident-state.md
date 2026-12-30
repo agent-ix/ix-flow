@@ -14,7 +14,8 @@ relationships:
 
 Every run mutation SHALL be recorded in an append-only, SHA-256 hash-chained
 event log whose integrity is independently verifiable. Any single-event tamper
-SHALL be detectable by re-verifying the chain.
+SHALL be detectable by re-verifying the chain, and so SHALL any change to the
+run beside the log that does not recompute the hashes.
 
 ## Measurement and Evaluation
 
@@ -22,13 +23,15 @@ SHALL be detectable by re-verifying the chain.
 | ----------------------------------------- | ------ | --------- | ---------- |
 | Undetected single-event tamper            | 0      | 0         | Test       |
 | `verify` detection of an introduced break | 100%   | 100%      | Test       |
+| Undetected change of a run beside its log | 0      | 0         | Test       |
 | Mutations recorded in the chained log     | 100%   | 100%      | Inspection |
 
 ## Verification
 
 Verified by Test against `tests/commands.test.ts`, which asserts `chain:
 intact`, together with a tamper case in which `verify` reports the first broken
-index.
+index. `rust/tests/integrity.rs` changes each part of a run by hand and cuts its
+log.
 
 ## Scope
 

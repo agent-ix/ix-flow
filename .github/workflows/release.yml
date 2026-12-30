@@ -58,8 +58,19 @@ jobs:
           done
           make module-package VERSION="$VERSION" MODULE_OUT=release
           test "$(native/linux-x64/ix-flow --version)" = "$VERSION"
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            tar -czf "release/ix-flow-selftest-runner-v$VERSION-$target.tar.gz" -C "selftest-runner/$target" selftest
+          done
+          # What a customer does with it, on the platform of this machine.
+          target=x86_64-unknown-linux-musl
+          cache="$RUNNER_TEMP/selftest"
+          mkdir -p "$cache/ix-flow/selftest/v$VERSION/$target"
+          tar -xzf "release/ix-flow-selftest-runner-v$VERSION-$target.tar.gz" -C "$cache/ix-flow/selftest/v$VERSION/$target"
+          IX_FLOW_SELFTEST_CACHE_DIR="$cache" native/linux-x64/ix-flow selftest --run \
+            --out "release/ix-flow-selftest-record-v$VERSION-$target.json" \
+            --kit "release/ix-flow-evidence-kit-v$VERSION-$target.md"
           cd release
-          sha256sum -- *.tar.gz *.tar ix-index.json > SHA256SUMS.txt
+          sha256sum -- *.tar.gz *.tar *.md ix-index.json ix-flow-selftest-record-*.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4

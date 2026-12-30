@@ -53,6 +53,7 @@ as the request `{"stage": …, "matrix": {"old": …, "new": …}}`.
 | `verify`         | `<run-id>`                  |                                                    |
 | `history`        | `<run-id>`                  |                                                    |
 | `version`        |                             |                                                    |
+| `selftest`       |                             | `--list` or `--run --out --kit --case*`            |
 
 Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 `--config-root` (default `~/.ix`), `--no-project-config`, `--version`, `-v`,
@@ -65,7 +66,7 @@ The statuses are those of [FR-023](../spec/functional/FR-023-native-runner.md).
 | Outcome                               | Code |
 | ------------------------------------- | ---- |
 | Success, help, version, deferred gate | 0    |
-| `verify` on a broken chain            | 1    |
+| `verify`: broken chain or changed run | 1    |
 | Refused by a workflow rule            | 2    |
 | Usage or input error                  | 3    |
 | Internal failure                      | 4    |
@@ -87,7 +88,8 @@ openQuestions, events, stateVersion, skillPath?`.
   `hash` is SHA-256 of the canonical JSON of the other fields.
 - Event kinds: `workflow.created`, `phase.advanced`, `gate.deferred`,
   `gate.acknowledged`, `gate.auto_acked`, `interview.answers_recorded`,
-  `item.added`, `item.updated`, `item.system_seeded`, `items.linked`.
+  `item.added`, `item.updated`, `item.system_seeded`, `items.linked`,
+  and of the native runner alone `run.recorded`.
 - Envelope: see FR-011. Definition: see FR-014. Skill: see FR-016.
 - External provider request and result: see FR-022.
 

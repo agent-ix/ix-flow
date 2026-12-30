@@ -226,11 +226,10 @@ fn documents_the_typescript_runner_reads_are_read() {
         "{advanced}"
     );
     assert!(project.read(path).contains("\"later\": 1"));
-    let verified = succeeds(&project, &["verify", "r"]);
-    assert!(
-        verified.contains("\"data\": {\n    \"ok\": true"),
-        "{verified}"
-    );
+    // The chain is whole, and the field added by hand after event 2 is named.
+    let (verified, _) = flow(&project, &["verify", "r"]);
+    let expected = json!({ "ok": false, "state": "changed", "changedAfterIndex": 2 });
+    assert_eq!(verified["data"], expected);
 }
 
 #[trace("FR-023-AC-1")]

@@ -11,7 +11,7 @@ impl Runner {
             Some(id) => id.clone(),
             None => self.new_id()?,
         };
-        let created = self.event(
+        let mut created = self.event(
             self.now()?,
             EventKind::WorkflowCreated,
             json!({ "definitionName": def.name }),
@@ -33,11 +33,14 @@ impl Runner {
             links: Vec::new(),
             artifacts: Vec::new(),
             open_questions: Vec::new(),
-            events: vec![created.clone()],
+            events: Vec::new(),
             state_version: 0,
             skill_path: skill_root.map(|root| self.record_skill_path(&root)),
         };
-        let instance = Instance(encode(&new)?);
+        let mut run = encode(&new)?;
+        created.seal(&run);
+        run["events"] = json!([encode(&created)?]);
+        let instance = Instance(run);
         self.store.create(&instance)?;
         Ok(Outcome::instance(instance, vec![created]))
     }

@@ -59,7 +59,7 @@ a recorded old-against-new comparison passes.
 | Status | Outcome    | When                                                                                                                           |
 | ------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | 0      | `Ok`       | success, help, version, deferred gate                                                                                          |
-| 1      | `Partial`  | `verify` found a broken chain; the result is complete                                                                          |
+| 1      | `Partial`  | `verify` found a broken chain or a run changed by hand; the result is complete                                                 |
 | 2      | `Refused`  | a stated workflow rule refused the command, or a definition or skill is missing, does not parse or does not validate           |
 | 3      | `Invalid`  | the command line or a JSON value given on it is unusable, or the run id is invalid                                             |
 | 4      | `Internal` | a file or stored-data failure, a failed evaluator process, a result that could not be written, or the program could not finish |
