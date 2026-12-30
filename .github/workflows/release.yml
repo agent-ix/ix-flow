@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
-          for platform in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+          for platform in linux-x64 linux-arm64 darwin-arm64; do
             tar -czf "release/ix-flow-v$VERSION-$platform.tar.gz" -C "native/$platform" ix-flow -C "$GITHUB_WORKSPACE" LICENSE
           done
           make module-package VERSION="$VERSION" MODULE_OUT=release
