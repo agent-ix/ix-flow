@@ -243,3 +243,69 @@ fn an_approval_keeps_the_members_that_other_programs_know() {
         );
     }
 }
+
+/// An approval is a gate event, which holds no digest. The event after it holds
+/// the digest, so a log that ends with the approval was cut.
+#[trace("FR-013-AC-9")]
+#[test]
+fn a_log_cut_back_to_an_approval_is_found() {
+    let project = waiting();
+    let run = project.run_file("r");
+    let token = run["openGates"][0]["token"].as_str().expect("token");
+    let ack = project.flow(&["ack", "r", token, "--reviewer", "mira", "--note", "seen"]);
+    assert_eq!(ack.code, 0, "{}{}", ack.out, ack.err);
+    let run = project.run_file("r");
+    let changes: [(&str, Change); 5] = [
+        ("nothing else", |_| {}),
+        ("approver", |r| {
+            r["satisfiedGates"][0]["approver"] = json!("somebody");
+        }),
+        ("answer", |r| {
+            r["items"]["request"][0]["title"] = json!("Pump 5");
+        }),
+        ("item", |r| r["items"]["note"][0]["text"] = json!("three")),
+        ("gate mode", |r| {
+            r["gateConfig"] = json!({ "review->done": "full-auto" });
+        }),
+    ];
+    for (name, change) in changes {
+        let mut changed = run.clone();
+        let events = changed["events"].as_array_mut().expect("events");
+        events.pop();
+        assert_eq!(
+            events.last().expect("event")["kind"],
+            "gate.acknowledged",
+            "{name}"
+        );
+        let last = events.len() - 1;
+        change(&mut changed);
+        store(&project, &changed);
+        let expected = json!({ "ok": false, "state": "changed", "changedAfterIndex": last });
+        assert_eq!(verified(&project), expected, "{name}");
+        assert_eq!(project.flow(&["verify", "r"]).code, 1, "{name}");
+        let item = project.flow(&["add-item", "r", "note", "--item", r#"{"id":"n2"}"#]);
+        assert_eq!(item.code, 0, "{name}: {}{}", item.out, item.err);
+        assert_eq!(
+            verified(&project),
+            expected,
+            "{name}, after another command"
+        );
+    }
+
+    let mut emptied = run;
+    emptied["events"] = json!([]);
+    store(&project, &emptied);
+    assert_eq!(
+        verified(&project),
+        json!({ "ok": false, "state": "changed" })
+    );
+    let human = project.flow(&["verify", "r"]);
+    assert_eq!(human.code, 1);
+    assert!(
+        human
+            .out
+            .contains("run: CHANGED outside ix-flow, its event log is empty"),
+        "{}",
+        human.out
+    );
+}

@@ -32,9 +32,14 @@ event and SHALL report one of:
 - the run was changed outside ix-flow, with the index of the last event before
   the change. A log whose last events were cut off reads this way too. The
   command then exits with the status of a broken chain;
-- the run is not covered, because its last event carries no `stateHash`, as in a
+- the run is not covered, because no event of it carries a `stateHash`, as in a
   run of an older ix-flow. `verify` SHALL then still compare the phase with the
   last `phase.advanced` event.
+
+Every change ends with an event that carries `stateHash`. A log that holds one
+and whose last event has none was therefore cut or continued by another program,
+an ix-flow before this requirement included. `verify` SHALL report such a run,
+and one with an empty log, as changed outside ix-flow.
 
 A command that changes a run SHALL first make the same comparison. When the run
 was changed outside ix-flow, the first event it writes SHALL carry
@@ -69,9 +74,10 @@ reach.
 | FR-013-AC-3 | A broken chain reports the first break index                                                                                                                                                                | Analysis                       |
 | FR-013-AC-4 | Canonical-JSON (sorted-key) hashing is deterministic                                                                                                                                                        | Inspection                     |
 | FR-013-AC-5 | Any change to the run file beside its log (phase, gates, gate modes, answers, items, definition, a removed or added member, events cut from the end) is reported with the index of the last event before it | Test (rust/tests/integrity.rs) |
-| FR-013-AC-6 | A run whose last event carries no digest is named as not covered, and a phase that its log contradicts is still reported                                                                                    | Test (rust/tests/integrity.rs) |
+| FR-013-AC-6 | A run without an event that carries a digest is named as not covered, and a phase that its log contradicts is still reported                                                                                    | Test (rust/tests/integrity.rs) |
 | FR-013-AC-7 | A command that continues a changed run records that in its first event, and `verify` keeps reporting the change                                                                                             | Test (rust/tests/integrity.rs) |
 | FR-013-AC-8 | The payload of an approval or an automatic gate keeps the members that ix-flow 0.3.5 wrote; a `run.recorded` event beside it carries the digest or the mark                                                 | Test (rust/tests/integrity.rs) |
+| FR-013-AC-9 | A run whose last events were cut off, up to one that carries no digest or to an empty log, is reported as changed whatever else was edited, and stays so after the next command                             | Test (rust/tests/integrity.rs) |
 
 ## Dependencies
 

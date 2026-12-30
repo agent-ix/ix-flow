@@ -398,11 +398,17 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
         match chain.state {
             StateCheck::AsRecorded => say!(&mut *io.out, "run: as its last event recorded it"),
             StateCheck::Changed => {
-                let after = chain.changed_after_index.unwrap_or_default();
-                say!(
-                    &mut *io.out,
-                    "run: CHANGED outside ix-flow after event {after}"
-                );
+                if let Some(after) = chain.changed_after_index {
+                    say!(
+                        &mut *io.out,
+                        "run: CHANGED outside ix-flow after event {after}"
+                    );
+                } else {
+                    say!(
+                        &mut *io.out,
+                        "run: CHANGED outside ix-flow, its event log is empty"
+                    );
+                }
             }
             StateCheck::NotCovered => say!(&mut *io.out, "run: {NOT_COVERED}"),
             StateCheck::NotChecked => {}

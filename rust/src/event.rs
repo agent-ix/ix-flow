@@ -248,19 +248,29 @@ fn state_hash(run: &Value) -> String {
     sha256_hex(canonical(&Value::Object(state)).as_bytes())
 }
 
+/// The digest of the run that an event recorded.
+fn recorded(event: &Value) -> Option<&str> {
+    event["payload"][STATE_HASH].as_str()
+}
+
 /// Compares a run with its last event: with the digest there, or, where an
-/// older ix-flow recorded none, with the phase of the last move.
-#[implements("FR-013-AC-5", "FR-013-AC-6")]
+/// older ix-flow recorded none in the whole log, with the phase of the last
+/// move. Every change ends with a digest, so a log that holds one and ends
+/// without one was cut, and so was an empty one.
+#[implements("FR-013-AC-5", "FR-013-AC-6", "FR-013-AC-9")]
 pub fn check_state(run: &Value, events: &[Value]) -> StateCheck {
-    if let Some(recorded) = events
-        .last()
-        .and_then(|event| event["payload"][STATE_HASH].as_str())
-    {
+    let Some(last) = events.last() else {
+        return StateCheck::Changed;
+    };
+    if let Some(recorded) = recorded(last) {
         return if recorded == state_hash(run) {
             StateCheck::AsRecorded
         } else {
             StateCheck::Changed
         };
+    }
+    if events.iter().any(|event| recorded(event).is_some()) {
+        return StateCheck::Changed;
     }
     let phase = events.iter().rev().find_map(|event| {
         let is_move = event["kind"] == EventKind::PhaseAdvanced.as_str();
