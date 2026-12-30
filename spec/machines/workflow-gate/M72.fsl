@@ -6,6 +6,8 @@ enum Phase { Deferred, Shown, Approved, Refused, Expired }
 enum GateAction { Present, Approve, Refuse, Expire }
 enum Auth { PermittedHuman, Presenter, OwnerClock, AssignmentOnly, Unknown }
 enum BoundTime { Untimed, Before, AtOrAfter, Unknown }
+enum ParentControl { Live, HeldWithReservation, Cancelled, Unknown }
+record Parent { control: ParentControl; version: Integer; }
 enum Wire { None, Presented, Decided, Expired }
 
 record Gate {
@@ -20,10 +22,12 @@ record Step {
 }
 function flags using v(): Sequence<Boolean>[2, 2] pure { sequence[true, false] }
 function unchanged using v(g: Gate): Step pure { Step { gate: g, publication: Wire::None } }
-function commitGate using v(g: Gate, expectedVersion: Integer, sameScope: Boolean, authenticated: Auth,
-    command: GateAction, timing: BoundTime, verifiedReceipt: Boolean): Step pure {
+function commitProtectedGate using v(g: Gate, expectedVersion: Integer, parent: Parent, expectedParent: Integer,
+    sameScope: Boolean, authenticated: Auth,
+    command: GateAction, timing: BoundTime, verifiedReceipt: Boolean, clockBound: Boolean): Step pure {
   let isPending: Boolean = g.phase = Phase::Deferred or g.phase = Phase::Shown in
-  if not isPending or not g.tokenLive or expectedVersion != g.version or not sameScope or not verifiedReceipt
+  let liveParent: Boolean = parent.control = ParentControl::Live or parent.control = ParentControl::HeldWithReservation in
+  if not liveParent or parent.version != expectedParent or (not clockBound and timing != BoundTime::Untimed) or not isPending or not g.tokenLive or expectedVersion != g.version or not sameScope or not verifiedReceipt
     then unchanged(g)
   else if command = GateAction::Present and authenticated = Auth::Presenter and g.phase = Phase::Deferred
       and (timing = BoundTime::Untimed or timing = BoundTime::Before) then
@@ -39,7 +43,14 @@ function commitGate using v(g: Gate, expectedVersion: Integer, sameScope: Boolea
   else unchanged(g)
 }
 
-function checkGate using v(): Boolean pure {
+
+function commitGate using v(g: Gate, expectedVersion: Integer, sameScope: Boolean, authenticated: Auth,
+    command: GateAction, timing: BoundTime, verifiedReceipt: Boolean): Step pure {
+  commitProtectedGate(g, expectedVersion, Parent { control: ParentControl::Live, version: 21 }, 21,
+    sameScope, authenticated, command, timing, verifiedReceipt, true)
+}
+
+function checkGateBase using v(): Boolean pure {
   let deferred: Gate = Gate { phase: Phase::Deferred, version: 5, tokenLive: true, presentationProved: false } in
   let shown: Gate = commitGate(deferred, 5, true, Auth::Presenter, GateAction::Present, BoundTime::Before, true).gate in
   let approved: Step = commitGate(deferred, 5, true, Auth::PermittedHuman, GateAction::Approve, BoundTime::Untimed, true) in
@@ -82,3 +93,22 @@ function checkGate using v(): Boolean pure {
     )
   )
 }
+
+function checkParentFence using v(): Boolean pure {
+  let staleLocal: Gate = Gate { phase: Phase::Deferred, version: 5, tokenLive: true, presentationProved: false } in
+  let held: Parent = Parent { control: ParentControl::HeldWithReservation, version: 21 } in
+  let cancelled: Parent = Parent { control: ParentControl::Cancelled, version: 22 } in
+  let cmds: Sequence<GateAction>[4, 4] = sequence[GateAction::Present, GateAction::Approve, GateAction::Refuse, GateAction::Expire] in
+  commitProtectedGate(staleLocal, 5, held, 21, true, Auth::PermittedHuman, GateAction::Approve, BoundTime::Untimed, true, false).publication = Wire::Decided
+  and forall(cmd in cmds:
+    let principal: Auth = if cmd = GateAction::Expire then Auth::OwnerClock
+      else if cmd = GateAction::Present then Auth::Presenter else Auth::PermittedHuman in
+    let timing: BoundTime = if cmd = GateAction::Expire then BoundTime::AtOrAfter else BoundTime::Before in
+    commitProtectedGate(staleLocal, 5, held, 21, true, principal, cmd, timing, true, true).publication != Wire::None
+    and commitProtectedGate(staleLocal, 5, cancelled, 21, true, principal, cmd, timing, true, true).publication = Wire::None
+    and commitProtectedGate(staleLocal, 5, cancelled, 22, true, principal, cmd, timing, true, true).publication = Wire::None
+    and commitProtectedGate(staleLocal, 5, held, 21, true, principal, cmd, timing, true, false).publication = Wire::None
+  )
+}
+
+function checkGate using v(): Boolean pure { checkGateBase() and checkParentFence() }

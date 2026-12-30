@@ -47,7 +47,7 @@ operating_contract:
     - id: permitted_human
       authority: ix://agent-ix/ix-flow/M72
     - id: deadline_owner
-      authority: ix://agent-ix/ix-flow/M72
+      authority: ix://agent-ix/ix-flow/M72-DeadlineClockAuthority
   transitions:
     - id: M72-B01
       operation: m72_b01
@@ -238,12 +238,16 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GatePrerequisiteEvidence
           authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GPrerequisitesMissing
       evidence:
         - fact: ix://agent-ix/ix-flow/M72-GateBinding
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GatePrerequisiteEvidence
+          authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
           authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GAutomaticEligible
@@ -252,6 +256,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDecision
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GHumanDeferral
       evidence:
@@ -259,6 +265,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDecision
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GPresentedExactly
       evidence:
@@ -266,6 +274,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDecision
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GHumanApproves
       evidence:
@@ -273,6 +283,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDecision
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GHumanRefuses
       evidence:
@@ -280,6 +292,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDecision
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
       on_unknown: wait-for-evidence
     - clause: GExplicitDeadlineReached
       evidence:
@@ -287,6 +301,10 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M72
         - fact: ix://agent-ix/ix-flow/M72-GateDeadlineDue
           authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunBinding
+          authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-DeadlineClockAuthority
+          authority: ix://agent-ix/ix-flow/M72-DeadlineClockAuthority
       on_unknown: wait-for-evidence
     - clause: GExactRunCancelled
       evidence:
@@ -311,7 +329,7 @@ operating_contract:
       on_unknown: wait-for-evidence
   clocks:
     - id: gate_expiry
-      authority: ix://agent-ix/ix-flow/M72
+      authority: ix://agent-ix/ix-flow/M72-DeadlineClockAuthority
       starts_on: ix://agent-ix/ix-flow/M72-GateDeadlineArmed
       expires_as: ix://agent-ix/ix-flow/M72-GateDeadlineDue
       duration_rule: ix://agent-ix/ix-flow/M72-GateDeadlinePolicy
@@ -343,7 +361,7 @@ Every guard uses the same authenticated, exact protected subject revision and ev
 
 ### GPrerequisitesComplete
 
-The original accepted M71 record matches the same live original advance and governing revision. Revaluation shows all applicable required prerequisites are complete.
+The original accepted M71 record matches the same live original advance and governing revision. Revaluation shows all applicable required prerequisites are complete. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_PrerequisitesComplete = true
@@ -351,7 +369,7 @@ self.qualified_PrerequisitesComplete = true
 
 ### GPrerequisitesMissing
 
-The same current settled M71 record qualifies and positively accounts for the required fields still missing.
+The same current settled M71 record qualifies and positively accounts for the required fields still missing. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_PrerequisitesMissing = true
@@ -359,7 +377,7 @@ self.qualified_PrerequisitesMissing = true
 
 ### GAutomaticEligible
 
-The exact applicable configured automatic rule and complete verified evidence agree for current definition and original run, transition, revision and gate generation.
+The exact applicable configured automatic rule and complete verified evidence agree for current definition and original run, transition, revision and gate generation. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_AutomaticEligible = true
@@ -367,7 +385,7 @@ self.qualified_AutomaticEligible = true
 
 ### GHumanDeferral
 
-Exact authorized HITL mode, one still-current pending transition and generation, independent permitted principal and expected revisions agree.
+Exact authorized HITL mode, one still-current pending transition and generation, independent permitted principal and expected revisions agree. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_HumanDeferral = true
@@ -375,7 +393,7 @@ self.qualified_HumanDeferral = true
 
 ### GPresentedExactly
 
-Independently verify actual presentation of the original token reference and next actions to this declared actor, using exact live gate, generation, presenter authority and expected revisions. Where expiry is declared, presentation must precede the exact deadline.
+Independently verify actual presentation of the original token reference and next actions to this declared actor, using exact live gate, generation, presenter authority and expected revisions. Where expiry is declared, presentation must precede the exact deadline. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_PresentedExactly = true
@@ -383,7 +401,7 @@ self.qualified_PresentedExactly = true
 
 ### GHumanApproves
 
-Authenticate the actual permitted human, same live run, pending transition, gate and generation, exact unspent token, original key, expected run and gate revisions and unexpired comparison. The independently attributed response is approval.
+Authenticate the actual permitted human, same live run, pending transition, gate and generation, exact unspent token, original key, expected run and gate revisions and unexpired comparison. The independently attributed response is approval. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_HumanApproves = true
@@ -391,7 +409,7 @@ self.qualified_HumanApproves = true
 
 ### GHumanRefuses
 
-Authenticate the actual permitted human, same live run, pending transition, gate and generation, exact unspent token, original key, expected run and gate revisions and unexpired comparison. The independently attributed response is refusal with reason.
+Authenticate the actual permitted human, same live run, pending transition, gate and generation, exact unspent token, original key, expected run and gate revisions and unexpired comparison. The independently attributed response is refusal with reason. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_HumanRefuses = true
@@ -399,7 +417,7 @@ self.qualified_HumanRefuses = true
 
 ### GExplicitDeadlineReached
 
-The same original registered explicit deadline, policy revision and still current generation compare. Attributed owner time is at or after the deadline and no decision committed.
+The same original registered explicit deadline, policy revision and still current generation compare. Attributed owner time is at or after the deadline and no decision committed. Recheck the protected M71 run/control revision and live original reservation in the same compare as the current M72 gate revision and generation. A committed cancellation or unknown parent control blocks the fresh write, regardless of local gate state or E504 delivery. A verified Held run retaining this same pending reservation remains eligible.
 
 ```filament
 self.qualified_ExplicitDeadlineReached = true
@@ -674,7 +692,7 @@ A human choice is approved or refused under the exact declaration, after authent
 
 No default expiry exists. An omitted declaration means an untimed gate. Open and accepted decisions do not depend on optional clock publications. Under an explicit approved rule the owner persists the original deadline in the same gate scope, registers it and records the matched receipt. An unavailable explicit deadline stays unknown and does not behave as untimed. The owning due record must match the exact deadline and original generation. A protected approval or refusal checks that attributed time precedes the declared deadline. An expiry compare tests at or after that deadline and a still-live undecided scope. A late notification does not authorize late approval, and a raw time observation does not emit E507. A deferred gate is neither expired nor rescheduled merely because its parent run is Held.
 
-Only a matching committed outcome can close that exact original timer. Preserve other gate histories and deadlines. Cancellation already made the original run ineligible in the shared run compare before its local gate projection is delivered.
+The [deadline controller](M72-DeadlineClockAuthority.md) owns arm, due and retirement. The configured value is the exact approved absolute RFC 3339 UTC instant at millisecond precision, and the owner samples the configured ix-flow runner UTC clock at that precision. No default timeout is introduced. Only a matching committed outcome can close that exact original timer. Preserve other gate histories and deadlines. Fresh writes compare the authoritative current M71 run/control revision and same E505 reservation together with the exact M72 revision and generation. An original committed cancellation makes fresh presentation, human or automatic decision, deferral and expiry ineligible immediately, even when E504 projection is in flight and the local gate still looks pending. Held with a verified still-live original reservation retains eligibility. Exact replay reads the original recorded result and never re-executes its action.
 
 ## Refusal and replay
 
@@ -696,7 +714,7 @@ Only a matching committed outcome can close that exact original timer. Preserve 
 
 ## Bounded checks
 
-The native [M72.fsl](M72.fsl) witness covers 1,280 combinations of pending phase, scope, revision, owner receipt, actor, command and declared clock observation, plus concrete competing-decision sequences. It checks no default expiry, the deadline boundary, assignment-only refusal, one-use token outcome and independent presentation. The witness assumes a serialized joint run/gate compare and authenticated clock readings. It does not qualify current provider adapters or token codecs.
+The native [M72.fsl](M72.fsl) witness covers 1,280 combinations of pending phase, scope, revision, owner receipt, actor, command and declared clock observation, plus concrete competing-decision sequences. It checks no default expiry, the deadline boundary, assignment-only refusal, one-use token outcome and independent presentation. Separate race cases keep the local gate pending after a parent cancellation. They deny all fresh operations at both stale and current cancelled parent revisions, preserve the same gate under a genuine Held reservation, check the configured clock provenance, and preserve untimed decision without a timer. The witness assumes a serialized joint run/gate compare and authenticated clock readings. It does not qualify current provider adapters or token codecs.
 
 ### Did I fully develop this?
 

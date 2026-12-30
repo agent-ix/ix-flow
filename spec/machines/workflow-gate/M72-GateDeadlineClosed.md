@@ -11,7 +11,7 @@ relationships:
 
 ## Qualification
 
-Only a committed same-generation decision, exact supersession or exact original expiry under the owning authorization can close its matched recorded deadline. Read back that immutable outcome and the closure of the same registration. Without an original registered deadline no closure is required for any mandatory gate decision. Replayed, foreign or raw observations cannot close another deadline.
+M72-DeadlineClockAuthority compares the existing matching registration and the exact committed same-generation decision, supersession or expiry, then retires that registration once. Read back that immutable outcome and the closure of the same registration. Without an original registered deadline no closure is required for any mandatory gate decision. Replayed, foreign or raw observations cannot close another deadline.
 
 ## Properties
 

@@ -11,7 +11,7 @@ relationships:
 
 ## Qualification
 
-The named owner's time reaches the original registered explicit deadline. Bind the same run, transition, gate generation, deadline and policy revision and compare the current expected run and gate revisions. The scoped observation only offers a protected expiry evaluation. The owning M72 commit must still verify the gate is live and undecided to emit E507. Late or stale observations after a competing successful decision cannot change it.
+M72-DeadlineClockAuthority samples the configured authenticated ix-flow runner UTC source at millisecond precision. The reading reaches the same explicit approved UTC instant recorded by the original registration. Bind the same run, transition, gate generation, deadline and policy revision and compare the current expected run and gate revisions. The scoped observation only offers a protected expiry evaluation. The owning M72 commit must still verify the gate is live and undecided to emit E507. Late or stale observations after a competing successful decision cannot change it.
 
 ## Properties
 

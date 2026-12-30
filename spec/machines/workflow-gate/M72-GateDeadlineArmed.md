@@ -11,7 +11,7 @@ relationships:
 
 ## Qualification
 
-Original E286 and the matching protected gate scope bind the exact explicitly declared rule, resolved time and stored registration. An optional deadline arm is recorded only when verified and scoped to the same pending generation. An untimed gate does not emit this record and can still accept a legitimate decision. A replay reads the original persisted duty; no deadline is inferred or extended.
+M72-DeadlineClockAuthority compares the original E286 with the exact current M71 run/control scope and M72 gate revision and generation, then writes the original explicitly configured deadline registration once with the same key. An optional deadline arm is recorded only when verified and scoped to the same pending generation. An untimed gate does not emit this record and can still accept a legitimate decision. A replay reads the original persisted duty; no deadline is inferred or extended.
 
 ## Properties
 
