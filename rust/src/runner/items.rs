@@ -195,8 +195,8 @@ impl Runner {
             }),
             last_hash(&current)?,
         )?;
-        let events = vec![event];
-        let saved = self.commit(&current, &events, next, "id")?;
+        let mut events = vec![event];
+        let saved = self.commit(&current, &mut events, next, "id")?;
         Ok(Outcome::instance(saved, events))
     }
 }

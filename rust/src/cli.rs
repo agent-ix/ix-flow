@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::definition::GateMode;
 use crate::envelope::{Data, Envelope, RunState};
 use crate::error::ErrorCode;
+use crate::event::StateCheck;
 use crate::instance::TargetRef;
 use crate::json;
 use crate::jsv;
@@ -265,6 +266,17 @@ fn complain(sink: &mut dyn Write, message: &str) {
     let _ = Record::error("error", message).write(Diagnostics::default(), &mut sink);
 }
 
+/// What `verify` says about a run whose last event holds no digest of it.
+const NOT_COVERED: &str =
+    "not covered, because its last event comes from an ix-flow that recorded no digest of the run";
+
+fn completed_data(envelope: &Envelope) -> Option<&Data> {
+    match envelope {
+        Envelope::Completed(completed) => Some(&completed.data),
+        _ => None,
+    }
+}
+
 macro_rules! say {
     ($stream:expr, $($text:tt)*) => {
         result_line($stream, &format!($($text)*))?
@@ -279,7 +291,7 @@ fn outcome_of(envelope: &Envelope) -> Outcome {
     }
     if let Envelope::Completed(completed) = envelope {
         if let Data::Chain(chain) = &completed.data {
-            if chain.first_break_index.is_some() {
+            if chain.first_break_index.is_some() || chain.state == StateCheck::Changed {
                 return Outcome::Partial;
             }
         }
@@ -302,6 +314,13 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
             message: e.to_string(),
         })?;
         say!(&mut *io.out, "{text}");
+        if let Some(Data::Chain(chain)) = completed_data(envelope) {
+            if chain.state == StateCheck::NotCovered {
+                let mut sink = &mut *io.err;
+                let _ =
+                    Record::warning("run", NOT_COVERED).write(Diagnostics::default(), &mut sink);
+            }
+        }
         return Ok(code);
     }
     let completed = match envelope {
@@ -365,6 +384,18 @@ fn emit(io: &mut Io<'_>, envelope: &Envelope, json_output: bool) -> Result<Outco
             Some(index) => {
                 say!(&mut *io.out, "chain: BROKEN at event {index}");
             }
+        }
+        match chain.state {
+            StateCheck::AsRecorded => say!(&mut *io.out, "run: as its last event recorded it"),
+            StateCheck::Changed => {
+                let after = chain.changed_after_index.unwrap_or_default();
+                say!(
+                    &mut *io.out,
+                    "run: CHANGED outside ix-flow after event {after}"
+                );
+            }
+            StateCheck::NotCovered => say!(&mut *io.out, "run: {NOT_COVERED}"),
+            StateCheck::NotChecked => {}
         }
     }
     for step in completed.recipe_steps.iter().flatten() {

@@ -16,7 +16,9 @@ use crate::envelope::{
     RecipeStepRun, RunState,
 };
 use crate::error::{CoreError, ErrorCode, Result};
-use crate::event::{verify_chain, Actor, ActorKind, Event, EventKind, GENESIS_HASH};
+use crate::event::{
+    check_state, verify_chain, Actor, ActorKind, Event, EventKind, StateCheck, GENESIS_HASH,
+};
 use crate::instance::{Gate, Instance, NewRun, SkillPathRef, TargetRef};
 use crate::invariants::{
     built_in, follow_ups, run_built_in, validate_answers, Built, Context, Evaluator, Evaluators,
@@ -385,12 +387,22 @@ impl Runner {
         self.envelope("history", outcome)
     }
 
-    /// Checks the hash chain.
-    #[implements("FR-013-AC-2", "FR-013-AC-3")]
+    /// Checks the hash chain, and the run against its last event.
+    #[implements(
+        "FR-013-AC-2",
+        "FR-013-AC-3",
+        "FR-013-AC-5",
+        "FR-013-AC-6",
+        "FR-013-AC-7"
+    )]
     pub fn verify(&self, id: &str) -> Envelope {
         let outcome = self.store.read(id, "events").and_then(|run| {
             let chain = match run.get("events") {
-                Some(Value::Array(events)) => verify_chain(events)?,
+                Some(Value::Array(events)) => {
+                    let mut chain = verify_chain(events)?;
+                    chain.check_run(&run.0, events);
+                    chain
+                }
                 _ => {
                     return Err(CoreError::command_failed(
                         "'events' in the run file is not a list",
@@ -402,15 +414,47 @@ impl Runner {
         self.envelope("verify-chain", outcome)
     }
 
-    /// Appends one event for a change and returns the saved run.
-    /// `key` is what is read first from the saved run.
+    /// Appends the events of one change and returns the saved run. The last one
+    /// records the digest of that run. `key` is what is read first from it.
     fn commit(
         &self,
         current: &Instance,
-        events: &[Event],
+        events: &mut Vec<Event>,
         next: Instance,
         key: &str,
     ) -> Result<Instance> {
+        // The run as the store holds it: a skill's module may have rewritten
+        // `current`, which is no change outside ix-flow.
+        let stored = self.store.get(&jsv::string(current.get("id")));
+        if let Ok(stored) = stored {
+            let log = stored.get("events").and_then(Value::as_array);
+            let changed = log.is_some_and(|log| check_state(&stored.0, log) == StateCheck::Changed);
+            if changed && !events.is_empty() {
+                if events[0].has_closed_payload() {
+                    let first = events[0].prev_hash.clone();
+                    events.insert(0, self.run_recorded(&events[0], first)?);
+                }
+                events[0].mark_changed_outside();
+                let mut prev = events[0].hash.clone();
+                for event in &mut events[1..] {
+                    event.follow(&prev);
+                    prev.clone_from(&event.hash);
+                }
+            }
+        }
+        if let Some(gate) = events.last().filter(|last| last.has_closed_payload()) {
+            let record = self.run_recorded(gate, Value::from(gate.hash.as_str()))?;
+            events.push(record);
+        }
+        if let Some(last) = events.last_mut() {
+            let mut saved = jsv::spread(Some(&next.0));
+            if let Some(id) = current.get("id") {
+                saved.insert("id".to_owned(), id.clone());
+            }
+            let version = jsv::plus_one(current.get("stateVersion"));
+            saved.insert("stateVersion".to_owned(), version);
+            last.seal(&Value::Object(saved));
+        }
         let events = events.iter().map(encode).collect::<Result<Vec<_>>>()?;
         self.store.append_and_save(
             current.get("id"),
@@ -419,6 +463,12 @@ impl Runner {
             current.get("stateVersion"),
         )?;
         self.store.read(&current.text("id"), key)
+    }
+
+    /// The event beside `gate` that says of the run what the gate event cannot.
+    #[implements("FR-013-AC-8")]
+    fn run_recorded(&self, gate: &Event, prev: Value) -> Result<Event> {
+        self.event(gate.ts.clone(), EventKind::RunRecorded, json!({}), prev)
     }
 
     /// `key` is what is read first from the run.
@@ -432,8 +482,8 @@ impl Runner {
         let (next, kind, payload) = apply(&current)?;
         let prev = last_hash(&current)?;
         let event = self.event(self.now()?, kind, payload, prev)?;
-        let events = vec![event];
-        let saved = self.commit(&current, &events, next, "id")?;
+        let mut events = vec![event];
+        let saved = self.commit(&current, &mut events, next, "id")?;
         Ok(Outcome::instance(saved, events))
     }
 }

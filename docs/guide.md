@@ -247,7 +247,10 @@ sequenceDiagram
 ```
 
 Runs persist under `~/.ix/flows`, so an agent can `resume` one in a later session, and
-`history` plus `verify` let you audit exactly what happened.
+`history` plus `verify` let you audit exactly what happened. `verify` checks the event log and
+compares the run with its last event, so a phase, gate or answer that somebody edited in the file is
+reported. It cannot find an edit by someone who also recomputes every hash in the file; keep a copy
+elsewhere if that matters to you.
 
 ## Interviews
 
@@ -431,7 +434,7 @@ These are the commands your skill instructs the agent to call. Every command acc
 | `add-item <run-id> <type> --item <json>`                  | Record a typed item (`--item-file`)                    |
 | `update-item <run-id> <type> <item-id> --patch <json>`    | Patch an item by id (`--patch-file`)                   |
 | `link-items <run-id> --link <json>`                       | Record a typed link (`--link-file`)                    |
-| `verify <run-id>`                                         | Check the run's event-log integrity                    |
+| `verify <run-id>`                                         | Check the event log, and the run against it            |
 | `history <run-id>`                                        | Show the run's event log                               |
 
 Global flags: `--json`; `--state-dir <dir>` (default `~/.ix/flows`); `--config-root <dir>`

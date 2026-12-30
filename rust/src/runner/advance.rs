@@ -39,8 +39,8 @@ impl Runner {
                 let prev = last_hash(&current)?;
                 let event = self.event(self.now()?, EventKind::GateDeferred, gate, prev)?;
                 let next = with(&current, "openGates", Value::Array(gates));
-                let events = vec![event];
-                (self.commit(&current, &events, next, "id")?, events)
+                let mut events = vec![event];
+                (self.commit(&current, &mut events, next, "id")?, events)
             };
             let mut outcome = Outcome::instance(saved, events);
             outcome.ok = false;
@@ -89,7 +89,7 @@ impl Runner {
             Some(_) => "phase",
             None => "id",
         };
-        let saved = self.commit(&current, &events, next, key)?;
+        let saved = self.commit(&current, &mut events, next, key)?;
         let followups = follow_ups(&workflow.pinned.def, &saved)?;
         let mut outcome = Outcome::instance(saved, events);
         outcome.interview_followups = Some(followups);
