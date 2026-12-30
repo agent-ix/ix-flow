@@ -18,6 +18,7 @@ mod package;
 pub mod provider;
 pub mod runner;
 mod schema;
+pub mod selftest;
 pub mod skill;
 pub mod store;
 pub mod template;

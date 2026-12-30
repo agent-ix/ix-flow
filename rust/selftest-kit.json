@@ -1,0 +1,239 @@
+[
+  {
+    "name": "Self-test and version",
+    "use": "Name the installed release and the tests that it ships.",
+    "wrongResult": "Tests are left out of a run, or a record names another release, so the evidence looks complete when it is not.",
+    "noticed": "Compare `expectedTests` in the run record with `rust/selftest-tests.txt` at the release tag, and `toolVersion` with the release installed.",
+    "tests": [
+      {
+        "name": "the_list_names_every_shipped_test",
+        "checks": "`selftest --list` prints the shipped tests in order.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-1",
+            "checked": "The names, one for each line, in the order of the list.",
+            "notChecked": ""
+          }
+        ]
+      },
+      {
+        "name": "the_version_is_one_that_programs_can_read",
+        "checks": "`--version` prints one version.",
+        "criteria": [
+          {
+            "id": "FR-023-AC-15",
+            "checked": "`--version` prints one line with three numbers.",
+            "notChecked": "`-v`, `version`, `--json` and `--provenance`, and that the version is the right one."
+          }
+        ]
+      },
+      {
+        "name": "a_list_that_drops_tests_is_noticed",
+        "checks": "`the_list_names_every_shipped_test` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "`selftest --list` prints only the first two tests.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails on a shorter list.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Steps of a run",
+    "use": "Lead a piece of work along the steps that its workflow declares.",
+    "wrongResult": "A run jumps over a step, so work counts as done that was never looked at.",
+    "noticed": "Compare the `phase.advanced` entries of `ix-flow history` with the transitions of the workflow.",
+    "tests": [
+      {
+        "name": "a_run_moves_only_along_a_declared_step",
+        "checks": "A step that the workflow doesn't declare is refused, and the run stays where it is. A declared one moves it.",
+        "criteria": [
+          {
+            "id": "FR-005-AC-1",
+            "checked": "One automatic step moves the run.",
+            "notChecked": ""
+          },
+          {
+            "id": "FR-005-AC-2",
+            "checked": "One undeclared step is refused with its code, and the run doesn't move.",
+            "notChecked": "Workflows with branches or loops."
+          }
+        ]
+      },
+      {
+        "name": "a_step_that_was_never_declared_is_noticed",
+        "checks": "`a_run_moves_only_along_a_declared_step` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "`advance` says that all is well for every step.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails on an undeclared step that is accepted.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Approval by a person",
+    "use": "Hold a run until somebody approves the next step.",
+    "wrongResult": "A step goes ahead that nobody approved.",
+    "noticed": "Look in `ix-flow history` for the `gate.acknowledged` entry with its reviewer before the step, and for `gate.auto_acked`, which says that nobody looked.",
+    "tests": [
+      {
+        "name": "a_gate_waits_until_somebody_approves",
+        "checks": "The step waits, a wrong token opens nothing, and the right one lets the run go on.",
+        "criteria": [
+          {
+            "id": "FR-006-AC-1",
+            "checked": "The answer says that the gate waits, gives a token and exits 0.",
+            "notChecked": ""
+          },
+          {
+            "id": "FR-006-AC-2",
+            "checked": "The right token records the approval.",
+            "notChecked": "That the reviewer is who they say. The program writes down the name that it is given."
+          },
+          {
+            "id": "FR-006-AC-3",
+            "checked": "One wrong token is refused with its code, and the gate still waits.",
+            "notChecked": ""
+          },
+          {
+            "id": "FR-006-AC-4",
+            "checked": "The step goes ahead after the approval.",
+            "notChecked": ""
+          }
+        ]
+      },
+      {
+        "name": "a_gate_that_opens_by_itself_is_noticed",
+        "checks": "`a_gate_waits_until_somebody_approves` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "Every new run clears its gates by itself.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails on a run whose gate opens by itself.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Required answers",
+    "use": "Hold a run until the questions of a step are answered.",
+    "wrongResult": "A step goes ahead with an answer missing, so a decision is made without it.",
+    "noticed": "Read the recorded answers in the run file before you rely on the step.",
+    "tests": [
+      {
+        "name": "a_step_waits_for_the_required_answers",
+        "checks": "Without the answer the step is refused. With it the run goes on.",
+        "criteria": [
+          {
+            "id": "FR-005-AC-3",
+            "checked": "One missing answer refuses the step with its code, and the run doesn't move.",
+            "notChecked": "Rules that a workflow brings as its own script, or asks an outside program about."
+          },
+          {
+            "id": "FR-007-AC-1",
+            "checked": "The step goes ahead after `record-answers`.",
+            "notChecked": "That an answer is true or useful."
+          }
+        ]
+      },
+      {
+        "name": "an_answer_that_nobody_gave_is_noticed",
+        "checks": "`a_step_waits_for_the_required_answers` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "`advance` first records an answer of its own.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails when a missing answer is filled in.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Check of a run",
+    "use": "Say whether a run and its log are as ix-flow wrote them.",
+    "wrongResult": "A run that somebody edited is called intact, so an approval or an answer is believed that was never given.",
+    "noticed": "Compare the run file with a copy that was kept elsewhere.",
+    "tests": [
+      {
+        "name": "a_run_changed_by_hand_is_found",
+        "checks": "A changed step, a changed answer, a log that was cut and a changed old entry are each found.",
+        "criteria": [
+          {
+            "id": "FR-013-AC-2",
+            "checked": "An unchanged run is called intact.",
+            "notChecked": ""
+          },
+          {
+            "id": "FR-013-AC-3",
+            "checked": "One changed old entry makes the check fail.",
+            "notChecked": "The place that the check names."
+          },
+          {
+            "id": "FR-013-AC-5",
+            "checked": "A changed step, a changed answer and a log without its last entry.",
+            "notChecked": "Every other field, and a change by someone who works out all hashes again. That one is not found."
+          }
+        ]
+      },
+      {
+        "name": "a_check_that_always_passes_is_noticed",
+        "checks": "`a_run_changed_by_hand_is_found` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "`verify` says that every run is intact.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails on a `verify` that always says yes.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Keeping a run",
+    "use": "Keep a run on disk between commands, and never write over another one.",
+    "wrongResult": "The history of a piece of work is lost, and a new run stands in its place.",
+    "noticed": "Compare the first entry of `ix-flow history` with the day on which the work began.",
+    "tests": [
+      {
+        "name": "a_run_is_kept_between_commands",
+        "checks": "A second run with the same id is refused, and the first stays as it was.",
+        "criteria": [
+          {
+            "id": "FR-012-AC-1",
+            "checked": "The run is there for a later command, with its step.",
+            "notChecked": ""
+          },
+          {
+            "id": "FR-021-AC-2",
+            "checked": "The second run is refused with its code, and the file is unchanged.",
+            "notChecked": "Two commands at the same moment."
+          }
+        ]
+      },
+      {
+        "name": "a_run_that_is_overwritten_is_noticed",
+        "checks": "`a_run_is_kept_between_commands` must pass on the installed program and fail on this fault; `not noticed` means one of the two did not hold.",
+        "fault": "`run` first deletes the run with that id.",
+        "criteria": [
+          {
+            "id": "FR-025-AC-5",
+            "checked": "The check passes on the program and fails when the first run is replaced.",
+            "notChecked": "The fault checks of the other functions, and every other wrong answer."
+          }
+        ]
+      }
+    ]
+  }
+]

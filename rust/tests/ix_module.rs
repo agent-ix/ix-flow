@@ -125,7 +125,7 @@ fn one_release_ships_npm_the_programs_and_the_module() {
         "test \"$REF\" = \"refs/tags/v$version\" ||",
         "cargo run --release --locked --example platforms",
         "make module-package VERSION=\"$VERSION\" MODULE_OUT=release",
-        "sha256sum -- *.tar.gz *.tar ix-index.json > SHA256SUMS.txt",
+        "sha256sum -- *.tar.gz *.tar *.md ix-index.json ix-flow-selftest-record-*.json > SHA256SUMS.txt",
         "actions/upload-artifact@",
     ] {
         let (_, after) = native
@@ -137,4 +137,24 @@ fn one_release_ships_npm_the_programs_and_the_module() {
     let github = job("github-release");
     assert!(github.contains("needs: [native, ci]\n"));
     assert!(github.contains("if: inputs.registry == 'npmjs'\n"));
+}
+
+#[trace("FR-025-AC-6")]
+#[test]
+fn a_release_ships_and_tries_the_self_test_runners() {
+    let native = job("native");
+    let (_, archives) = native
+        .split_once("for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do")
+        .expect("both Linux targets");
+    for step in [
+        "\"release/ix-flow-selftest-runner-v$VERSION-$target.tar.gz\" -C \"selftest-runner/$target\" selftest",
+        "native/linux-x64/ix-flow selftest --run",
+        "--kit \"release/ix-flow-evidence-kit-v$VERSION-$target.md\"",
+    ] {
+        assert!(archives.contains(step), "`{step}` is missing");
+    }
+    let url = ix_flow::selftest::SELF_TEST.runner_url;
+    let version = ix_flow::selftest::SELF_TEST.version;
+    let file = format!("/v{version}/ix-flow-selftest-runner-v{version}-");
+    assert!(url.contains(&file) && url.ends_with(".tar.gz"), "{url}");
 }

@@ -49,3 +49,4 @@ rust/target/
 # Fixtures recorded from the TypeScript runner, byte for byte
 rust/tests/fixtures/
 /native/
+/selftest-runner/

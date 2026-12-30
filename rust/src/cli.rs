@@ -6,6 +6,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use ix_cli_kit::config::resolve;
+use ix_cli_kit::evidence_kit::Status;
+use ix_cli_kit::selftest::{outcome, Request, SelfTestError};
 use ix_cli_kit::streams::{emit_diagnostic, write_result, Diagnostics, Record};
 use ix_cli_kit::version::SourceState;
 use ix_cli_kit::Outcome;
@@ -20,6 +22,7 @@ use crate::instance::TargetRef;
 use crate::json;
 use crate::jsv;
 use crate::runner::{AckInput, CreateInput, Runner};
+use crate::selftest::SELF_TEST;
 use crate::store::check_id;
 
 const USAGE: &str = "ix-flow
@@ -41,6 +44,8 @@ Usage:
   ix-flow link-items <run-id> (--link <json> | --link-file <path>)
   ix-flow verify <run-id>
   ix-flow history <run-id>
+  ix-flow selftest --list
+  ix-flow selftest --run --out <file> [--kit <file>] [--case <test>...]
 
 Global flags:
   --json
@@ -61,6 +66,8 @@ const SWITCHES: &[&str] = &[
     "version",
     "provenance",
     "no-project-config",
+    "list",
+    "run",
 ];
 
 const VALUE_FLAGS: &[&str] = &[
@@ -83,6 +90,9 @@ const VALUE_FLAGS: &[&str] = &[
     "patch-file",
     "link",
     "link-file",
+    "case",
+    "out",
+    "kit",
 ];
 
 /// A failure reported on stderr with the status of its outcome.
@@ -486,6 +496,69 @@ fn directories(args: &Args, home: Option<&Path>) -> Result<Dirs, CliError> {
     Ok(Dirs { state, config })
 }
 
+/// Lists the shipped self-tests, or runs them against this program.
+#[implements("FR-025-AC-1", "FR-025-AC-2", "FR-025-AC-3")]
+fn self_test(args: &Args, io: &mut Io<'_>) -> Result<Outcome, CliError> {
+    let [] = positionals(args, "selftest", "no argument")?;
+    let given = ["case", "out", "kit"].map(|flag| args.value(flag));
+    if args.has("list") == args.has("run") {
+        return Err(usage("selftest requires either --list or --run"));
+    }
+    if args.has("list") {
+        if given.iter().any(Option::is_some) {
+            return Err(usage("--case, --out and --kit belong to selftest --run"));
+        }
+        say!(&mut *io.out, "{}", SELF_TEST.list().trim_end());
+        return Ok(Outcome::Ok);
+    }
+    if given.contains(&Some("")) {
+        return Err(usage("--case, --out and --kit must not be empty"));
+    }
+    let [_, Some(out), kit] = given else {
+        return Err(usage("selftest --run requires --out <file>"));
+    };
+    let refused = |error: SelfTestError| CliError {
+        outcome: error.outcome(),
+        message: error.to_string(),
+    };
+    let request = Request {
+        directory: io.cwd.clone(),
+        cache: SELF_TEST
+            .cache(|name| std::env::var_os(name))
+            .map_err(refused)?,
+        cases: args.all("case").to_vec(),
+        out: out.into(),
+        kit: kit.map(PathBuf::from),
+    };
+    let program = std::env::current_exe().map_err(|error| CliError {
+        outcome: Outcome::Internal,
+        message: format!("find this program: {error}"),
+    })?;
+    let record = SELF_TEST.run(&program, &request).map_err(refused)?;
+    if args.has("json") {
+        let text = serde_json::to_string_pretty(&record).map_err(|error| CliError {
+            outcome: Outcome::Internal,
+            message: error.to_string(),
+        })?;
+        say!(&mut *io.out, "{text}");
+        return Ok(outcome(&record));
+    }
+    for result in &record.results {
+        let status = match result.status {
+            Status::Pass => "pass",
+            Status::Fail => "FAIL",
+            Status::Error => "ERROR",
+            Status::NotExecuted => "not run",
+        };
+        say!(&mut *io.out, "{status}  {}", result.id);
+    }
+    say!(&mut *io.out, "record: {out}");
+    if let Some(kit) = kit {
+        say!(&mut *io.out, "kit: {kit}");
+    }
+    Ok(outcome(&record))
+}
+
 #[implements("FR-002-AC-1", "FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
 fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     let args = parse(argv)?;
@@ -511,6 +584,9 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
         if args.value(flag) == Some("") {
             return Err(usage(format!("--{flag} must not be empty")));
         }
+    }
+    if command == "selftest" {
+        return self_test(&args, io);
     }
     let dirs = directories(&args, io.home.as_deref())?;
     let runner = Runner::new(io.cwd.clone(), &dirs.state);

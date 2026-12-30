@@ -436,6 +436,9 @@ These are the commands your skill instructs the agent to call. Every command acc
 | `link-items <run-id> --link <json>`                       | Record a typed link (`--link-file`)                    |
 | `verify <run-id>`                                         | Check the event log, and the run against it            |
 | `history <run-id>`                                        | Show the run's event log                               |
+| `selftest --list` or `--run --out <file> [--kit <file>]`  | Test this ix-flow, and write its evidence kit          |
+
+When somebody asks why you trust ix-flow, [run its self-tests](how-to-run-ix-flow-self-tests.md).
 
 Global flags: `--json`; `--state-dir <dir>` (default `~/.ix/flows`); `--config-root <dir>`
 (default `~/.ix`).

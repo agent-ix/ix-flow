@@ -53,6 +53,7 @@ as the request `{"stage": …, "matrix": {"old": …, "new": …}}`.
 | `verify`         | `<run-id>`                  |                                                    |
 | `history`        | `<run-id>`                  |                                                    |
 | `version`        |                             |                                                    |
+| `selftest`       |                             | `--list` or `--run --out --kit --case*`            |
 
 Global flags: `--json`, `--state-dir` (default `<config-root>/flows`),
 `--config-root` (default `~/.ix`), `--no-project-config`, `--version`, `-v`,

@@ -17,3 +17,6 @@ rust/target/
 
 # Prebuilt native binaries a release job leaves for the package
 /native/
+
+# Self-test runners a release job attaches to the release
+/selftest-runner/

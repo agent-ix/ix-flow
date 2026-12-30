@@ -1,6 +1,8 @@
 //! Builds the binary of every platform the npm package runs on into `native/`,
 //! from one Linux or Apple silicon host, so that publishing needs no runner of each
-//! platform. Zig links all of them, and needs no platform SDK.
+//! platform. Zig links all of them, and needs no platform SDK. For each Linux
+//! platform it also builds the runner of the shipped self-tests into
+//! `selftest-runner/<target>/` (FR-025).
 //!
 //! The host needs `rustup`, `curl`, `tar` with xz, and the network. The pinned
 //! Zig and `cargo-zigbuild` are fetched into the build directory;
@@ -11,7 +13,7 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
@@ -97,6 +99,28 @@ fn zig(tools: &Path) -> Done<PathBuf> {
     Ok(zig)
 }
 
+/// The test executable that `selftest-tests.txt` names, for `target`.
+fn runner(zigbuild: &Path, target: &str, at: &Path, zig: &Path) -> Done<PathBuf> {
+    let output = Command::new(zigbuild)
+        .args(["test", "--no-run", "--release", "--locked"])
+        .args(["--test", "selftest", "--target", target])
+        .args(["--message-format", "json-render-diagnostics"])
+        .current_dir(at)
+        .env("CARGO_ZIGBUILD_ZIG_PATH", zig)
+        .env_remove("RUSTC_WRAPPER")
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err(format!("the self-test runner of {target}: {}", output.status).into());
+    }
+    String::from_utf8(output.stdout)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["target"]["name"] == "selftest")
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .ok_or_else(|| format!("cargo names no self-test runner for {target}").into())
+}
+
 fn main() -> Done<()> {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target =
@@ -135,6 +159,12 @@ fn main() -> Done<()> {
             target.join(rust).join("release").join("ix-flow"),
             into.join("ix-flow"),
         )?;
+        if platform.starts_with("linux") {
+            let built = runner(&tools.join("bin/cargo-zigbuild"), rust, crate_dir, &zig)?;
+            let into = crate_dir.join("../selftest-runner").join(rust);
+            fs::create_dir_all(&into)?;
+            fs::copy(built, into.join("selftest"))?;
+        }
     }
     Ok(())
 }
