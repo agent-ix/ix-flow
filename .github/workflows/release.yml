@@ -3,6 +3,18 @@ name: Release
 # Manual only. Start it once, on the vX.Y.Z tag of the version in package.json.
 on:
   workflow_dispatch:
+    inputs:
+      registry:
+        description: "Where to publish. npmjs is public and can't be undone"
+        type: choice
+        options:
+          - internal
+          - npmjs
+        default: internal
+      dry_run:
+        description: "Internal only: check access and pack, but publish nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,12 +73,18 @@ jobs:
     needs: native
     uses: agent-ix/nodejs-actions/.github/workflows/release.yml@main
     with:
-      npm_registry: https://registry.npmjs.org
+      registry: ${{ inputs.registry || 'internal' }}
+      dry_run: ${{ inputs.dry_run || false }}
+      npm_registry: https://registry.npmjs.org # dependencies install from here
       trusted_publish: true
+    secrets:
+      GCP_KEY: ${{ inputs.registry != 'npmjs' && secrets.GCP_PYPI_KEY || '' }}
 
   github-release:
     name: Create the GitHub release
     needs: [native, ci]
+    # An internal release stays off the public release page.
+    if: inputs.registry == 'npmjs'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

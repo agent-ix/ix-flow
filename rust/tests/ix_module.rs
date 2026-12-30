@@ -119,7 +119,12 @@ fn job(name: &str) -> &'static str {
 fn one_release_ships_npm_the_programs_and_the_module() {
     let (_, rest) = WORKFLOW.split_once("\non:\n").expect("triggers");
     let (triggers, _) = rest.split_once("\npermissions:\n").expect("permissions");
-    assert_eq!(triggers.trim(), "workflow_dispatch:");
+    let started_by: Vec<_> = triggers
+        .lines()
+        .filter(|line| line.starts_with("  ") && !line[2..].starts_with(' '))
+        .collect();
+    assert_eq!(started_by, ["  workflow_dispatch:"]);
+    assert!(triggers.contains("\n        default: internal\n"));
 
     let mut native = job("native");
     for step in [
@@ -135,5 +140,7 @@ fn one_release_ships_npm_the_programs_and_the_module() {
         native = after;
     }
     assert!(job("ci").contains("needs: native\n"));
-    assert!(job("github-release").contains("needs: [native, ci]\n"));
+    let github = job("github-release");
+    assert!(github.contains("needs: [native, ci]\n"));
+    assert!(github.contains("if: inputs.registry == 'npmjs'\n"));
 }
