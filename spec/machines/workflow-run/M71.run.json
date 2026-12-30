@@ -1,0 +1,19 @@
+{
+  "format": "native-run/1",
+  "request": {
+    "models": [],
+    "program": {
+      "source": {
+        "file": "M71.fsl",
+        "authority": "agent-ix/ix-flow",
+        "identity": "agent-ix/ix-flow/M71/workflow-witness",
+        "document": "M71",
+        "formal_revision": 1
+      }
+    },
+    "call": {
+      "function": "checkRun",
+      "arguments": []
+    }
+  }
+}
