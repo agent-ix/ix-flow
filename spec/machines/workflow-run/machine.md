@@ -344,6 +344,27 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
+    - id: M71-B42
+      operation: m71_b42
+      event: ix://agent-ix/ix-flow/M71-AdvanceReadback
+      actor: run_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: M71-B43
+      operation: m71_b43
+      event: ix://agent-ix/ix-flow/M71-AdvanceReadback
+      actor: run_owner
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: []
+    - id: M71-B44
+      operation: m71_b44
+      event: ix://agent-ix/ix-flow/M71-RunInput
+      actor: invoking_controller
+      guard_mode: clause
+      permitted_effects: []
+      emitted_events: [ix://agent-ix/ix-flow/E504]
   guards:
     - clause: GSystemSeed
       evidence:
@@ -421,6 +442,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M71
         - fact: ix://agent-ix/ix-flow/M71-RunInput
           authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-GateBinding
+          authority: ix://agent-ix/ix-flow/M72
       on_unknown: wait-for-evidence
     - clause: GCommitTerminal
       evidence:
@@ -428,6 +451,8 @@ operating_contract:
           authority: ix://agent-ix/ix-flow/M71
         - fact: ix://agent-ix/ix-flow/M71-RunInput
           authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-GateBinding
+          authority: ix://agent-ix/ix-flow/M72
       on_unknown: wait-for-evidence
     - clause: GExactGateDeferred
       evidence:
@@ -554,6 +579,29 @@ operating_contract:
         - fact: ix://agent-ix/ix-flow/M72-GateBinding
           authority: ix://agent-ix/ix-flow/M72
       on_unknown: wait-for-evidence
+    - clause: GUnobservedOriginalRefusal
+      evidence:
+        - fact: ix://agent-ix/ix-flow/M71-AdvanceReadback
+          authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-GateBinding
+          authority: ix://agent-ix/ix-flow/M72
+      on_unknown: wait-for-evidence
+    - clause: GUnobservedOriginalExpiry
+      evidence:
+        - fact: ix://agent-ix/ix-flow/M71-AdvanceReadback
+          authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-GateBinding
+          authority: ix://agent-ix/ix-flow/M72
+      on_unknown: wait-for-evidence
+    - clause: GCancelUnappliedProposedAdvance
+      evidence:
+        - fact: ix://agent-ix/ix-flow/M71-RunInput
+          authority: ix://agent-ix/ix-flow/M71
+        - fact: ix://agent-ix/ix-flow/M72-GateBinding
+          authority: ix://agent-ix/ix-flow/M72
+        - fact: ix://agent-ix/ix-flow/M71-RunControlPolicy
+          authority: ix://agent-ix/ix-flow/M71
+      on_unknown: wait-for-evidence
   clocks: []
 ---
 # [M71] Declared workflow run
@@ -593,6 +641,9 @@ I-53 SWM-1625. ix-flow owns this lifecycle and the exact protected comparisons b
 | qualified_ProposedAnswer | Boolean | 0..1 | |
 | qualified_OriginalRefusedAfterResume | Boolean | 0..1 | |
 | qualified_OriginalExpiredAfterResume | Boolean | 0..1 | |
+| qualified_UnobservedOriginalRefusal | Boolean | 0..1 | |
+| qualified_UnobservedOriginalExpiry | Boolean | 0..1 | |
+| qualified_CancelUnappliedProposedAdvance | Boolean | 0..1 | |
 
 ## Invariants
 
@@ -680,7 +731,7 @@ self.qualified_ExactAutomaticGate = true
 
 ### GCommitNonterminal
 
-Original journaled E505, exact current protected run revision and current scoped terminal M72 result agree. The exact permitted, still-current transition's target is verified nonterminal and execution evidence is complete.
+Original journaled E505 and exact current protected run revision match an independently committed same-generation Acknowledged (approved E287) or AutoAcknowledged (E288) receipt. Refused, Expired, Superseded, raw signals and unknown results supply no phase authority. The exact permitted, still-current transition's target is verified nonterminal and execution evidence is complete.
 
 ```filament
 self.qualified_CommitNonterminal = true
@@ -688,7 +739,7 @@ self.qualified_CommitNonterminal = true
 
 ### GCommitTerminal
 
-The same original advance/custody and exact M72 result are verified, with the exact target declared terminal by the pinned definition.
+The exact original E505 and current run/control revision match an independently committed same-generation Acknowledged (approved E287) or AutoAcknowledged (E288) receipt. The pinned target is terminal. Refused, Expired, Superseded and unknown results cannot authorize this commit.
 
 ```filament
 self.qualified_CommitTerminal = true
@@ -696,7 +747,7 @@ self.qualified_CommitTerminal = true
 
 ### GExactGateDeferred
 
-Original M72 decision is HITL Deferred on the same original E505, live generation and pending phase. Returning a result requires scoped token-reference access.
+Original M72 decision is HITL Deferred on the same original E505, live generation and pending phase. Compare the authoritative current M72 gate revision before using the original E286; a committed refusal or expiry selects its original settlement instead. Returning a result requires scoped token-reference access.
 
 ```filament
 self.qualified_ExactGateDeferred = true
@@ -760,7 +811,7 @@ self.qualified_OriginalDefinitelyNotApplied = true
 
 ### GOriginalDeferred
 
-During Advancing recovery or after qualified resume, read the same original pending reservation and exact original committed M72 deferral with its still-live generation. No newer advance may exist.
+During Advancing recovery or after qualified resume, read the same original pending reservation and exact original committed M72 deferral with its still-live generation. No newer advance may exist. Recheck the owning M72 gate revision under the original comparison; a settled refusal or expiry makes this deferral branch false.
 
 ```filament
 self.qualified_OriginalDeferred = true
@@ -828,6 +879,30 @@ Verified the original committed M72 expiry is for the exact pending original gen
 
 ```filament
 self.qualified_OriginalExpiredAfterResume = true
+```
+
+### GUnobservedOriginalRefusal
+
+The same E505 reservation is still the current Advancing operation at the expected run revision. Read M72's exact historical E286 and committed E287 refusal for that same run, transition and gate generation. The original phase is unapplied and all relevant effect custody is reconciled. A current live gate is unnecessary. Unknown, conflicting or foreign records cannot select this outcome.
+
+```filament
+self.qualified_UnobservedOriginalRefusal = true
+```
+
+### GUnobservedOriginalExpiry
+
+The same E505 reservation is still current at the expected Advancing revision. Read M72's exact historical E286 and committed E507 expiry for that same run, transition and generation, with its governing deadline receipt. The original phase is unapplied and all relevant effect custody is reconciled. Elapsed time or a missing live gate alone is insufficient.
+
+```filament
+self.qualified_UnobservedOriginalExpiry = true
+```
+
+### GCancelUnappliedProposedAdvance
+
+The original cancellation key, authenticated invocation authority, verified enabled run-control capability and exact current run revision match. Independently prove the exact E505 reservation is unapplied, the same M72 generation is still Proposed and positively blocked on a declared prerequisite, and all named original effect scopes are reconciled. A missing prerequisite is compatible with cancellation. A possible late or unknown external commit, unresolved custody or different gate revision holds.
+
+```filament
+self.qualified_CancelUnappliedProposedAdvance = true
 ```
 
 ## Operations
@@ -1078,6 +1153,24 @@ Settle the original expired pending outcome and preserve its receipt. The curren
 
 Pre: GOriginalExpiredAfterResume
 
+### m71_b42
+
+Record settlement of the original reservation against its committed refusal and keep its original source phase, identities and receipts. Release only the matched advancing slot. No intermediate AwaitingGate, provider call, reissued gate or new wire event.
+
+Pre: GUnobservedOriginalRefusal
+
+### m71_b43
+
+Record settlement of the original reservation against its committed expiry and keep its original source phase, identities and receipts. Release only the matched advancing slot. No intermediate AwaitingGate, provider call, reissued gate or new wire event.
+
+Pre: GUnobservedOriginalExpiry
+
+### m71_b44
+
+Compare the original E505, run/control revision and exact current Proposed gate generation/revision under the shared fence. Commit cancellation, bar any later original phase or gate mutation, retain all named obligations and original receipts, and journal one E504 with the cancellation. The M72 owner projects the same E504 to Superseded. Exact replay reads the original result without redispatching, publishing twice or settling another gate.
+
+Pre: GCancelUnappliedProposedAdvance
+
 ## States
 
 | State | Description |
@@ -1136,6 +1229,9 @@ Pre: GOriginalExpiredAfterResume
 | Advancing | Advancing | m71_b39 | GProposedAnswer | |
 | Active | Active | m71_b40 | GOriginalRefusedAfterResume | |
 | Active | Active | m71_b41 | GOriginalExpiredAfterResume | |
+| Advancing | Active | m71_b42 | GUnobservedOriginalRefusal | |
+| Advancing | Active | m71_b43 | GUnobservedOriginalExpiry | |
+| Advancing | Cancelled | m71_b44 | GCancelUnappliedProposedAdvance | |
 
 ## State diagram
 
@@ -1147,6 +1243,7 @@ stateDiagram-v2
     Active --> AwaitingInput
     AwaitingInput --> Active
     Advancing --> Active
+    Advancing --> Cancelled
     Advancing --> Completed
     Advancing --> AwaitingGate
     AwaitingGate --> Advancing
@@ -1177,6 +1274,8 @@ Each accepted mutation takes one versioned compare-and-commit on the current run
 
 D-116 makes E505 an owning fact after a verified original reservation and before M72 processes any gate. The caller's expected revision in E505 refers to the predecessor. Resume and recovery compare the original before/after revision chain and protected advancing identity, together with the current revision the operation will compare. Known no-E285 history is insufficient to conclude no gate activity. Earlier E285 or E286 is used only when it names the exact original pending operation and observed durable revision. An explicit incomplete or potentially late read leaves the current reservation and original gate custody unchanged. An absent E505 never licenses reconstruction of an unrecorded command. A matching known gate terminal failure or expiry can be read back from its original receipt even while Held. On the qualified resume, account for that original pending outcome without using it to advance. A verified original pending or approved generation takes the relevant recovery row before accepting any new advancing key.
 
+If M72 refuses or expires after committing E286 but before M71 observes deferral, read back the original E286 and matched final E287 or E507 under the same pending E505. Settle the unapplied original directly from Advancing and keep its source phase, identities and receipts. A stale deferral cannot re-open that generation. If M72 is still Proposed and verified blocked on input, D-115 cancellation can fence the same positively unapplied reservation before the prerequisite is satisfied. Only an enabled owner-approved capability and independently reconciled effect scopes qualify. Missing or unresolved custody holds.
+
 If a still-Proposed gate needs declared supplemental data, only the specifically required authorized seed, link or answer can be accepted while the original advance remains reserved. The new run revision retains its predecessor/advance binding. The phase guard rechecks the current resulting revision and never treats E505's predecessor as a fresh comparison after that write.
 
 M72 owns the gate, presentation, one-time decision and optional deadline. A qualified automatic rule, exact eligible human approval, or original committed receipt never substitutes for a fresh matching phase-revision compare. A held run can retain a live gate and its deadline. M72's independently valid human response can be observed against the same original pending run transition, but neither it nor an expiry advances a Held run. The parent lifecycle fences acknowledgements after exact cancellation even before the cancellation projection reaches the gate. Explicit data for a terminal phase comes from the pinned definition; this state machine does not hardcode business-phase names.
@@ -1193,7 +1292,7 @@ M71 owns no timer. It consumes exact M72 E507 for an original independently expi
 | T07 | An affirmatively undeclared transition returns `transition_not_found`. An unaffected unknown fact stays unknown. |
 | T08/T10 | Only the complete verified missing-field listing selects the partial branch. Unknown evaluation cannot masquerade as missing or complete. |
 | T17 | Raw invalid token, stale generation or forbidden actor is refused by M72 without E287. M71 advances only from a qualified committed receipt. |
-| T19–T21 | Unsupported capability returns a named refusal without E502/E503/E504. A Hold, resume or cancel request with unresolved Advancing custody waits for exact original disposition. |
+| T19–T21 | Return the exact [typed FR-011 run control refusal](M71-RunControlRefusal.md) for unsupported capability, denied or unverifiable authority, stale revision, inapplicable control or pending custody. The pinned #57 implementation is unsupported for each authorized control. The refusal ledger retains the original outcome and has no E502/E503/E504 publication. |
 | T22 | A competing write at the predecessor revision returns current revision and original outcomes without acquiring another slot. |
 | T24/T25 | Original key and identical payload replay the original result. Stale/revised input, a distinct terminal request or a payload conflict writes no effect or event. |
 
@@ -1207,7 +1306,7 @@ M71 owns no timer. It consumes exact M72 E507 for an original independently expi
 
 ## Bounded checks
 
-The native [M71.fsl](M71.fsl) witness covers original reservation and replay, competing revisions, terminal phase commit, and 48 original recovery evidence combinations plus eight supported/authorized/custody combinations for D-115. It checks that a settled unapplied advance can admit a separately authorized fresh operation, while an absent journal or uncertain custody cannot authorize replacement. The original log and serialization are modeled as trusted checked inputs. This is not proof of the pinned Rust engine's crash recovery.
+The native [M71.fsl](M71.fsl) witness covers original reservation and replay, competing revisions, terminal phase commit, and 48 original recovery evidence combinations plus eight supported/authorized/custody combinations for D-115. The refusal witness distinguishes every typed control refusal across hold, resume and cancel and checks that exact replay still returns its original result after prerequisites change. It checks that a settled unapplied advance can admit a separately authorized fresh operation, while an absent journal or uncertain custody cannot authorize replacement. The ordering witness covers terminal refusal and expiry before the first observed deferral, late historical deferral, the final and nonfinal approval-only partition, and fenced Proposed cancellation against stale revision and adverse or unknown custody. It checks that the original cancellation key replays without publication. The original log and serialization are modeled as trusted checked inputs. This is not proof of the pinned Rust engine's crash recovery.
 
 ### Did I fully develop this?
 
@@ -1260,3 +1359,6 @@ The numbered adapter inputs remain attributable to their exact owner. Validated 
 | M71-B39 | M72-T03 handoff | Advancing | M71-RunInput | Advancing | E289 |
 | M71-B40 | T20/T23 | Active | M71-AdvanceReadback | Active | — |
 | M71-B41 | T20/T23 | Active | M71-AdvanceReadback | Active | — |
+| M71-B42 | T16/T23 | Advancing | M71-AdvanceReadback | Active | — |
+| M71-B43 | T18/T23 | Advancing | M71-AdvanceReadback | Active | — |
+| M71-B44 | T21/D-115 | Advancing | M71-RunInput | Cancelled | E504 |
