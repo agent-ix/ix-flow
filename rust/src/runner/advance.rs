@@ -15,13 +15,14 @@ impl Runner {
             Some(Value::String(mode)) => GateMode::deserialize(Value::from(mode.as_str())).ok(),
             Some(_) => None,
         };
-        let satisfied = || -> Result<bool> {
-            let done = listed(&current, "satisfiedGates")?;
-            Ok(gate_with(done, "transitionKey", &key)?.is_some())
-        };
-        if mode == Some(GateMode::Hitl) && !satisfied()? {
+        let mode = mode.ok_or_else(|| CoreError::command_failed("Invalid gate mode"))?;
+        let confirmed=if mode==GateMode::Hitl{
+            gate_with(listed(&current,"satisfiedGates")?,"transitionKey",&key)?
+        }else{None};
+        if crate::workflow::local_gate(mode,transition,confirmed)? == crate::workflow::Route::Defer {
             let open = listed(&current, "openGates")?;
-            let (saved, events) = if gate_with(open, "transitionKey", &key)?.is_some() {
+            let (saved, events) = if let Some(existing)=gate_with(open, "transitionKey", &key)? {
+                crate::workflow::local_gate(mode, transition, Some(existing))?;
                 (current, Vec::new())
             } else {
                 let gate = Gate {
@@ -63,7 +64,7 @@ impl Runner {
         let from = current.get("phase");
         let target = Value::from(to);
         // No person reviewed a gate the definition asked one for.
-        if mode == Some(GateMode::FullAuto) && transition.default_gate == GateMode::Hitl {
+        if mode == GateMode::FullAuto && transition.default_gate == GateMode::Hitl {
             let event = self.event(
                 self.now()?,
                 EventKind::GateAutoAcked,

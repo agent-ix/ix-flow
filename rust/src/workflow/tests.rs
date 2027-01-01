@@ -440,7 +440,8 @@ fn native_commands_use_the_joint_compare_and_never_infer_presentation_or_actor()
     let line=["run","--path","skill","--id","demo"];
     assert_eq!(command(&s,&q,&line,false)["error"]["code"],"workflow_evidence_unknown");
     assert!(!s.dir.path().join("governed.json").exists());
-    assert_eq!(command(&s,&q,&line,true)["events"][0]["payload"]["event_kind"],"E284");
+    let admitted=command(&s,&q,&line,true);
+    assert_eq!(admitted["events"][0]["payload"]["event_kind"],"E284","{admitted}");
     let shadow=crate::instance::Instance(json!({"id":"demo","stateVersion":0}));
     assert!(s.store().create(&shadow).is_err());
     assert!(s.store().append_and_save(Some(&json!("demo")),&[],shadow,Some(&json!(0))).is_err());

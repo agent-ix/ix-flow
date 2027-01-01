@@ -508,7 +508,7 @@ fn dispatch_with(
     if let Some(owner) = authority {
         runner = runner.with_authority(owner)
     }
-    if args.has("request-key") || args.has("expected-revision") || args.has("gate-compare") {
+    if ["request-key","expected-revision","gate-compare"].iter().any(|key|args.value(key).is_some()) {
         let key = args
             .value("request-key")
             .filter(|k| !k.is_empty())

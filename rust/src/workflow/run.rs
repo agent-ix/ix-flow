@@ -416,16 +416,11 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
         Commit if r.state == State::Advancing => {
             let g = r.current_gate()?;
             let p = r.pending()?.clone();
-            if !matches!(
-                g.state,
-                GateState::Acknowledged | GateState::AutoAcknowledged
-            ) || g.outcome.is_none()
-                || p.observed != g.outcome
-                || !settled(ctx.cut)
+            let (edge, _) = ctx.edge(&r.phase, &p.to)?;
+            if !gate::consumable(edge.default_gate, g, &p) || !settled(ctx.cut)
             {
                 return Err(unknown("terminal gate or execution evidence"));
             }
-            ctx.edge(&r.phase, &p.to)?;
             if !requirements(ctx, &r, &p.to)?.is_empty() {
                 return Err(blocked());
             }

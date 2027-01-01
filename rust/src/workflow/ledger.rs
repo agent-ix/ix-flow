@@ -15,6 +15,9 @@ struct Record {
     request: Request,
     issuer: String,
     principal: String,
+    invocation: String,
+    assignment: Option<Assignment>,
+    definition_hash: String,
     original: String,
     at: String,
     definition: Option<Definition>,
@@ -247,7 +250,7 @@ fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
             return Err(unknown("invocation scope"));
         }
     }
-    if q.key.trim().is_empty() || c.original != *q {
+    if q.key.trim().is_empty() || c.original.key != q.key || c.original.run != q.run {
         return Err(unknown("original request"));
     }
     Ok(())
@@ -291,16 +294,7 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
             )
         });
     }
-    let expected = if matches!(q.command, Command::Propose) {
-        let p = r.pending()?;
-        Some(Compare {
-            advance: p.key.clone(),
-            generation: p.generation,
-            revision: 0,
-        })
-    } else {
-        r.gate.as_ref().map(|g| g.compare.clone())
-    };
+    let expected = r.compare();
     if expected != q.gate {
         if matches!(q.command, Command::Approve { .. } | Command::Refuse { .. })
             && expected
@@ -414,13 +408,7 @@ fn project(run: &Run, row: &str, c: &Cut, events: Vec<Event>, replay: bool) -> R
             json!({"token":g.token,"from":g.original.from,"to":g.original.to,"state":g.state}),
         );
     }
-    let display = gate.map(|g| g.compare.clone()).or_else(|| {
-        run.pending.as_ref().map(|p| Compare {
-            advance: p.key.clone(),
-            generation: p.generation,
-            revision: 0,
-        })
-    });
+    let display = run.compare();
     let instance = Instance(
         json!({"id":run.id,"phase":run.phase,"stateVersion":run.revision,"lifecycle":run.state,"binding":row,"gate":display,"gateState":gate.map(|g|g.state),"openGates":open,"defHash":run.definition,"missing":run.missing,"prerequisites":gate.map(|g|&g.missing),"replay":replay}),
     );
@@ -473,9 +461,15 @@ pub(super) fn transact(
     let mut ledger = Ledger::open(root, sync)?;
     let current = ledger.current(&q.run);
     validate_scope(q, c, current)?;
+    if operation(&q.command).is_some() && c.permitted!=Some(true) {
+        return Err(refuse(q,if c.permitted.is_none(){ErrorCode::WorkflowControlAuthorityUnverified}else{ErrorCode::WorkflowControlDenied},None,None))
+    }
     if let Some(original) = ledger.original(q, c) {
         if original.request != *q
             || original.principal != c.principal
+            || original.invocation != c.invocation
+            || original.assignment != c.assignment
+            || original.definition_hash != c.definition_hash
             || definition.is_some_and(|p| p.content_hash != c.definition_hash)
         {
             return Err(if operation(&q.command).is_some() {
@@ -483,6 +477,9 @@ pub(super) fn transact(
             } else {
                 error(ErrorCode::WorkflowKeyConflict)
             });
+        }
+        if c.original != *q {
+            return Err(unknown("original request"));
         }
         if let Some((name, details)) = &original.refusal {
             let code = ErrorCode::parse(name).ok_or_else(|| unknown("refusal code"))?;
@@ -498,6 +495,9 @@ pub(super) fn transact(
             Vec::new(),
             true,
         );
+    }
+    if c.original != *q {
+        return Err(unknown("original request"));
     }
     let original_definition = ledger
         .records
@@ -543,6 +543,9 @@ pub(super) fn transact(
         request: q.clone(),
         issuer: c.issuer.clone(),
         principal: c.principal.clone(),
+        invocation:c.invocation.clone(),
+        assignment:c.assignment.clone(),
+        definition_hash:c.definition_hash.clone(),
         original: id.clone(),
         at: now.clone(),
         definition: None,

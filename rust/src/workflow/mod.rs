@@ -13,6 +13,7 @@ mod run;
 mod selection;
 pub(crate) use ledger::{check_local, execute};
 pub(crate) use run::edge;
+pub(crate) use gate::{local_gate, matches_reference, Route};
 
 /// The approved workflow binding. Only the definition reader constructs this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -475,6 +476,11 @@ struct Run {
 }
 
 impl Run {
+    fn compare(&self) -> Option<Compare> {
+        self.gate.as_ref().map(|g|g.compare.clone()).or_else(||self.pending.as_ref().map(|p|Compare{
+            advance:p.key.clone(),generation:p.generation,revision:0
+        }))
+    }
     fn pending(&self) -> Result<&Reservation> {
         self.pending.as_ref().ok_or_else(|| unknown("E505"))
     }

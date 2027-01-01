@@ -4,6 +4,40 @@ use crate::event::{ActorKind, EventKind};
 use receipt::Move;
 use selection::Binding;
 
+/// A route grants no catalogue authority. The caller must supply confirmed
+/// evidence from the same execution scope to consume a human gate.
+#[derive(PartialEq, Eq)]
+pub(crate) enum Route {
+    Automatic,
+    Defer,
+    Consume,
+}
+
+fn route(mode: GateMode, confirmed: bool) -> Route {
+    match (mode, confirmed) {
+        (GateMode::Hitl, true) => Route::Consume,
+        (GateMode::Hitl, false) => Route::Defer,
+        _ => Route::Automatic,
+    }
+}
+
+pub(crate) fn matches_reference(current: Option<&str>, offered: &str) -> bool {
+    !offered.is_empty() && current == Some(offered)
+}
+
+pub(crate) fn local_gate(mode: GateMode, edge:&crate::definition::Transition, record:Option<&Value>) -> Result<Route> {
+    if record.is_some_and(|g|g["transitionKey"]!=edge.key()||g["from"]!=edge.from||g["to"]!=edge.to||g["token"].as_str().is_none_or(str::is_empty)){
+        return Err(error(ErrorCode::GateTokenInvalid));
+    }
+    Ok(route(mode,record.is_some()))
+}
+
+pub(super) fn consumable(mode: GateMode, g: &Gate, p: &Reservation) -> bool {
+    matches!((route(mode,g.state==GateState::Acknowledged),g.state),
+        (Route::Consume, GateState::Acknowledged) | (Route::Automatic, GateState::AutoAcknowledged))
+        && g.outcome.is_some() && g.outcome==p.observed
+}
+
 impl Context<'_> {
     pub(super) fn human(&self, r: &Run) -> Result<&str> {
         let p = r.pending()?;
@@ -170,7 +204,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             if !shortages(ctx, &r)?.is_empty() {
                 return Err(blocked());
             }
-            if edge.default_gate == GateMode::Hitl {
+            if route(edge.default_gate, false) == Route::Defer {
                 ctx.human(&r)?;
                 g.deadline = rule.deadline.clone();
                 if g.deadline.is_some() {
@@ -191,7 +225,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             }
         }
         Present { token } | Approve { token } | Refuse { token, .. } => {
-            if !active(g.state) || g.token.as_ref() != Some(token) || token.is_empty() {
+            if !active(g.state) || !matches_reference(g.token.as_deref(),token) {
                 return Err(error(ErrorCode::GateTokenInvalid));
             }
             check_clock(ctx, &g)?;

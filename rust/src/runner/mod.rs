@@ -330,7 +330,12 @@ impl Runner {
                 },
             );
         }
-        let outcome = self.mutate(id, "openGates", |current| {
+        self.envelope("ack", self.confirm_local(id,input))
+    }
+
+    /// Legacy attribution has no independent approval or event authority.
+    fn confirm_local(&self,id:&str,input:&AckInput)->Result<Outcome>{
+        self.mutate(id, "openGates", |current| {
             let open = listed(current, "openGates")?;
             let Some(gate) = gate_with(open, "token", &input.token)? else {
                 return Err(CoreError::new(
@@ -342,6 +347,11 @@ impl Runner {
                     json!({ "id": id, "token": input.token }),
                 ));
             };
+            if !crate::workflow::matches_reference(gate["token"].as_str(), &input.token)
+                || gate["from"] != current.text("phase")
+                || gate["transitionKey"] != format!("{}->{}",current.text("phase"),gate["to"].as_str().unwrap_or_default()) {
+                return Err(CoreError::new(ErrorCode::GateTokenInvalid,"Gate does not match the current phase",json!({"id":id})));
+            }
             let mut ack = jsv::spread(Some(gate));
             let approver = input.reviewer.as_ref().unwrap_or(&self.actor.id);
             ack.insert("approver".to_owned(), Value::from(approver.as_str()));
@@ -356,8 +366,7 @@ impl Runner {
             let next = with(current, "openGates", Value::Array(rest));
             let next = with(&next, "satisfiedGates", Value::Array(done));
             Ok((next, EventKind::GateAcknowledged, ack))
-        });
-        self.envelope("ack", outcome)
+        })
     }
 
     /// Records interview answers as one item.
