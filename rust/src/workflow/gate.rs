@@ -125,11 +125,19 @@ pub(super) fn account(r: &Run, g: &mut Gate) -> Result<u8> {
         AwaitingAcknowledgement => 23,
         _ => return Err(blocked()),
     };
-    let n = if r.state == State::Cancelled && r.cancellation.is_some() && r.current_gate().is_ok() {
+    let unapplied =
+        r.pending.is_none() && matches!(g.state, Proposed | Open) && r.gate.as_ref() == Some(g);
+    let n = if r.state == State::Cancelled
+        && r.cancellation.is_some()
+        && (r.current_gate().is_ok() || unapplied)
+    {
         g.outcome = r.cancellation.clone();
         base
     } else if let Some((other, id)) = r.committed.as_ref().filter(|(p, id)| {
-        !id.is_empty()
+        matches!(g.state, Proposed | Open)
+            && g.deferred.is_none()
+            && g.outcome.is_none()
+            && !id.is_empty()
             && p.generation > g.compare.generation
             && p.from == g.original.from
             && p.to != g.original.to

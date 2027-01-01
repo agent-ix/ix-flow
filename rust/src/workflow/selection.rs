@@ -1,7 +1,7 @@
 //! FR-020 selection and per-clause ownership, independent of command parsing.
 use super::*;
 
-pub(super) const MODEL: &str = "309dd27211f4ec87f6e58abad1b330b40067036a";
+pub(super) const MODEL: &str = "31263b65f207fa265f187902776576dec154fda6";
 pub(super) const COMMON: &str = "aba3ce767b18eb268c1bbbb18876d9297d0da7a9";
 pub(super) const CONTRACT: &str = "ix://agent-ix/dev-team/FR-020";
 
@@ -92,7 +92,7 @@ impl Binding {
                 &[G, "M72-GateDeadlineDue", R, CLOCK],
             ),
             17 | 19 | 21 | 23 => ("GExactRunCancelled", "workflow_reader", &[G, "E504"]),
-            18 | 20 | 22 | 24 => ("GExactOtherPhaseCommit", "workflow_reader", &[G, "E285"]),
+            18 | 20 => ("GExactOtherPhaseCommit", "workflow_reader", &[G, "E285"]),
             25 | 26 => ("GExactConsumingPhase", "workflow_reader", &[G, "E285"]),
             _ => return Err(unknown("M72")),
         };
@@ -289,7 +289,7 @@ pub(super) fn run_rows(r: &Run, command: &Command) -> &'static [u8] {
                 return &[33, 34];
             }
             match (r.state, gate) {
-                (Advancing, None) => &[30],
+                (Advancing, None | Some(GateState::Proposed | GateState::Open)) => &[30],
                 (Advancing, Some(GateState::Deferred | GateState::AwaitingAcknowledgement)) => {
                     &[31]
                 }
@@ -345,20 +345,8 @@ pub(super) fn gate_rows(r: &Run, command: &Command) -> &'static [u8] {
                 &[20]
             }
         }
-        (Deferred, Account) => {
-            if r.state == State::Cancelled {
-                &[21]
-            } else {
-                &[22]
-            }
-        }
-        (AwaitingAcknowledgement, Account) => {
-            if r.state == State::Cancelled {
-                &[23]
-            } else {
-                &[24]
-            }
-        }
+        (Deferred, Account) if r.state == State::Cancelled => &[21],
+        (AwaitingAcknowledgement, Account) if r.state == State::Cancelled => &[23],
         (Acknowledged, Account) => &[25],
         (AutoAcknowledged, Account) => &[26],
         _ => &[],

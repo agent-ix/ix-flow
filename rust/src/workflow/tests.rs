@@ -180,7 +180,7 @@ fn input(number: u8, gate: bool) -> Command {
                 reason: "changes".into(),
             },
             13 | 16 => Due,
-            17..=26 => Account,
+            17..=21 | 23 | 25 | 26 => Account,
             _ => unreachable!(),
         };
     }
@@ -235,7 +235,7 @@ fn input(number: u8, gate: bool) -> Command {
     }
 }
 fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
-    if gate && (17..=24).contains(&n) {
+    if gate && matches!(n, 17..=21 | 23) {
         let (s, c) = accounting::staged_account(n);
         let journal: Value =
             serde_json::from_slice(&std::fs::read(s.dir.path().join("governed.json")).unwrap())
@@ -379,7 +379,9 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
         }
         if !gate && n == 30 {
             r.gate = None;
-            c.custody = Some(Custody::NeverApplied("final".into()))
+            c.custody = Some(Custody::NeverApplied(
+                c.facts["M71-AdvanceReadback"].reference.clone(),
+            ))
         }
     }
     c.original.revision = r.revision;
@@ -455,7 +457,7 @@ fn assert_input(input: &Value, trigger: &str) {
 )]
 #[test]
 fn published_rows_select_exact_moves_and_require_every_declared_owner() {
-    for (spec, gate, count) in [(M71, false, 44), (M72, true, 26)] {
+    for (spec, gate, count) in [(M71, false, 44), (M72, true, 24)] {
         let table = contract(spec);
         assert_eq!(table["common_contract"], selection::CONTRACT);
         assert_eq!(table["common_revision"], selection::COMMON);
@@ -712,6 +714,13 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
             assert!(apply(&wrong).is_err(), "{id}");
         }
         assert_eq!(seen.len(), count);
+        if gate {
+            for n in 1..=26 {
+                let retained = !matches!(n, 22 | 24);
+                assert_eq!(seen.contains(format!("M72-B{n:02}").as_str()), retained);
+                assert_eq!(Binding::gate(n).is_ok(), retained);
+            }
+        }
     }
 }
 

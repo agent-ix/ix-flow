@@ -346,8 +346,15 @@ fn recover(ctx: &Context<'_>, r: &mut Run) -> Result<u8> {
     let p = r.pending()?;
     if !resumed
         && r.state == State::Advancing
-        && r.gate.is_none()
-        && matches!(&ctx.cut.custody,Some(Custody::NeverApplied(proof)) if !proof.is_empty())
+        && p.observed.is_none()
+        && r.gate.as_ref().is_none_or(|g| {
+            matches!(g.state, GateState::Proposed | GateState::Open)
+                && r.current_gate().is_ok()
+                && g.deferred.is_none()
+                && g.outcome.is_none()
+        })
+        && matches!(&ctx.cut.custody,Some(Custody::NeverApplied(proof)) if !proof.trim().is_empty()
+            && ctx.cut.facts.get("M71-AdvanceReadback").is_some_and(|readback| &readback.reference==proof))
     {
         r.pending = None;
         r.state = State::Active;

@@ -95,7 +95,7 @@ impl Ledger {
         let mut consumed = BTreeSet::new();
         let mut heads = BTreeMap::<&str, &Run>::new();
         let mut events = BTreeMap::<&str, Vec<Value>>::new();
-        for record in &self.records {
+        for (index, record) in self.records.iter().enumerate() {
             let q = &record.request;
             provenance(q, &record.issuer, &record.authorization, &record.cause)?;
             for (name, verdict) in &record.evaluators {
@@ -129,7 +129,7 @@ impl Ledger {
                         .get(id)
                         .copied()
                         .ok_or_else(|| unknown("original gate receipt"))?;
-                    let historical = accounting_view(prior, q, source)?;
+                    let historical = accounting_view(prior, q, source, &self.records[..index])?;
                     let view = historical.as_ref().unwrap_or(prior);
                     let mut expected = view.gate()?.clone();
                     let n = gate::account(view, &mut expected)?;
@@ -265,7 +265,12 @@ fn gate_source(facts: &BTreeMap<String, Proof>) -> Result<&str> {
 /// A delayed pending view is reconstructed from the independently named
 /// M72 receipt at the current M71 cut. Never install it as the active gate.
 #[implements("FR-026-AC-3", "FR-026-AC-6")]
-fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Option<Run>> {
+fn accounting_view(
+    current: &Run,
+    q: &Request,
+    source: &Record,
+    history: &[Record],
+) -> Result<Option<Run>> {
     let old = source
         .run
         .as_ref()
@@ -282,15 +287,60 @@ fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Option
     {
         return Err(unknown("displaced gate"));
     }
-    if current.compare() == q.gate {
+    // An earlier pending snapshot is never authority over the actual head.
+    // A spent or deferred gate cannot qualify for an unapplied B30 release.
+    let head = history
+        .iter()
+        .rev()
+        .filter_map(|rec| rec.run.as_ref())
+        .filter(|run| run.id == current.id)
+        .filter_map(|run| run.gate.as_ref())
+        .find(|gate| gate.original.same(&g.original));
+    if head != Some(g) {
+        return Err(unknown("current gate revision"));
+    }
+    if current.compare() == q.gate
+        && (current.pending.is_some()
+            || matches!(
+                g.state,
+                GateState::Acknowledged | GateState::AutoAcknowledged
+            ))
+    {
         return if current.gate()? == g {
             Ok(None)
         } else {
             Err(unknown("original gate receipt"))
         };
     }
-    if current.revision == old.revision || g.outcome.is_some() {
-        return Err(unknown("displaced gate"));
+    let release = history
+        .iter()
+        .find(|rec| {
+            rec.row == "M71-B30"
+                && rec.request.run == q.run
+                && rec.request.gate == q.gate
+                && rec
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.gate.as_ref() == Some(g) && run.pending.is_none())
+        })
+        .and_then(|rec| rec.run.as_ref())
+        .ok_or_else(|| unknown("original release"))?;
+    if !matches!(g.state, GateState::Proposed | GateState::Open)
+        || g.deferred.is_some()
+        || g.outcome.is_some()
+    {
+        return Err(unknown("original release"));
+    }
+    if current.compare() == q.gate && current.state == State::Cancelled && current.gate()? == g {
+        return Ok(None);
+    }
+    if current.state == State::Cancelled
+        || current
+            .committed
+            .as_ref()
+            .is_none_or(|(p, _)| p.predecessor < release.revision)
+    {
+        return Err(unknown("displacing E285"));
     }
     let mut view = current.clone();
     view.gate = Some(g.clone());
@@ -929,14 +979,16 @@ pub(super) fn transact(
         refusal: None,
         previous: ledger.head.clone(),
     };
-    let delayed = if let Some(r) = current.filter(|_| q.command == Command::Account) {
+    let delayed = if let Some(r) =
+        current.filter(|_| q.command == Command::Account && c.permitted == Some(true))
+    {
         let id = gate_source(&c.facts)?;
         let source = ledger
             .records
             .iter()
             .find(|rec| rec.original == id)
             .ok_or_else(|| unknown("original gate receipt"))?;
-        let view = accounting_view(r, q, source)?;
+        let view = accounting_view(r, q, source, &ledger.records)?;
         let original = &view.as_ref().unwrap_or(r).gate()?.original.e505;
         if ledger.records.iter().any(|rec| {
             (rec.request.command == Command::Account

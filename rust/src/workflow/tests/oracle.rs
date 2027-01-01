@@ -7,7 +7,7 @@ pub(super) fn result(r: &Run, n: u8, gate: bool, to: &str) -> Run {
     if gate {
         let g = next.gate.as_mut().unwrap();
         g.state = serde_json::from_value(json!(to)).unwrap();
-        if n <= 24 {
+        if n <= 23 {
             g.compare.revision += 1
         }
         match n {
@@ -25,7 +25,7 @@ pub(super) fn result(r: &Run, n: u8, gate: bool, to: &str) -> Run {
                 g.outcome = Some("evt_local".into());
                 g.token = None;
             }
-            17..=24 => {
+            17..=21 | 23 => {
                 g.token = None;
                 g.outcome = if n.is_multiple_of(2) {
                     r.committed.as_ref().map(|(_, id)| id.clone())
@@ -216,7 +216,7 @@ pub(super) fn event(
         "producer":c.role,"producer_identity":actor,"subject_kind":subject,"subject_id":reference(subject,&id),
         "subject_revision":{"value":revision},"occurred_at":{"instant":clock,"domain":"UTC"},"observed_at":clock,
         "authority_reference":identity("authority",&c.authorization.authority,&c.authorization.reference),
-        "model_revision":reference("model_revision","309dd27211f4ec87f6e58abad1b330b40067036a"),
+        "model_revision":reference("model_revision","31263b65f207fa265f187902776576dec154fda6"),
         "correlation_id":"Board/intent","causation_event_id":identity("event",&c.cause.authority,&c.cause.reference),
         "evidence_references":evidence.values().map(|p|identity("evidence",&p.authority,&p.reference)).collect::<Vec<_>>(),
         "effect_intent_id":identity("effect_intent","Board","Board/intent"),"payload":payload
