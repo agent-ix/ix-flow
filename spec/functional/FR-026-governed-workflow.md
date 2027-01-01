@@ -23,8 +23,7 @@ definition, declared participants and system bootstrap, transition rules,
 gate prerequisites, evaluator revisions and any absolute UTC deadline. One
 approved Board invocation admits one original run. The native runner SHALL
 apply [M71](../machines/workflow-run/machine.md) and
-[M72](../machines/workflow-gate/machine.md) at
-`309dd27211f4ec87f6e58abad1b330b40067036a` under their exact approved
+[M72](../machines/workflow-gate/machine.md) under their exact approved
 dev-team FR-020 binding. Their guard and field contracts govern each move.
 Each move is separately recoverable through the same request and receipt
 store. No row dispatches a provider or writes an artifact.
@@ -116,7 +115,7 @@ publication or continuation, including recovery after a failed sync.
 |---|---|---|
 | FR-026-AC-1 | Both machines enforce the exact approved common contract, actor, state, guard facts and owners, unknown, ambiguous, wait and terminal selection and exact row outputs. | Test |
 | FR-026-AC-2 | M71 admits, activates, mutates data, reserves E505, recovers and commits only a declared applicable phase with current authorized evidence. | Test |
-| FR-026-AC-3 | M72 owns one generation, evaluates prerequisites, distinguishes automatic, deferred, presented, approved, refused, expired and superseded outcomes and accounts for exact consumption. | Test |
+| FR-026-AC-3 | M72 owns one live generation and distinguishes each prerequisite, decision, presentation, expiry and consumption outcome. Only an unchanged Proposed or Open generation released under M71-B30 can be superseded by a different E285. E504 applies to the current pending gate at its exact revision. A terminal disposition is final. | Test |
 | FR-026-AC-4 | Only the declared owner clock and matching registration can expire an undecided gate. Approval, refusal and presentation precede the explicit deadline. Untimed gates remain untimed. | Test |
 | FR-026-AC-5 | Qualified controls compare retained custody, protect Held and Cancelled runs and preserve each exact typed control refusal for replay. | Test |
 | FR-026-AC-6 | A joint durable compare preserves original outcomes, chain, revisions and evidence, rejects conflicting requests, reconciles interruption and discloses results only to currently entitled readers. | Test |

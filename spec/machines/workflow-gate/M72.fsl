@@ -2,7 +2,7 @@
 language "ix:native" edition "1-draft";
 profile v = "filament.value.complete/v1";
 
-enum Phase { Deferred, Shown, Approved, Refused, Expired }
+enum Phase { Proposed, Open, Deferred, Shown, Approved, Refused, Expired, Superseded }
 enum GateAction { Present, Approve, Refuse, Expire }
 enum Auth { PermittedHuman, Presenter, OwnerClock, AssignmentOnly, Unknown }
 enum BoundTime { Untimed, Before, AtOrAfter, Unknown }
@@ -111,4 +111,27 @@ function checkParentFence using v(): Boolean pure {
   )
 }
 
-function checkGate using v(): Boolean pure { checkGateBase() and checkParentFence() }
+// E285 can displace only a still-pending pre-deferral projection fenced by B30.
+function account using v(p: Phase, sameHead: Boolean, cancelled: Boolean,
+    released: Boolean, otherCommit: Boolean): Phase pure {
+  let early: Boolean = p = Phase::Proposed or p = Phase::Open in
+  let pending: Boolean = early or p = Phase::Deferred or p = Phase::Shown in
+  if sameHead and pending and (cancelled or (early and released and otherCommit))
+    then Phase::Superseded else p
+}
+
+function checkAccounting using v(): Boolean pure {
+  let sources: Sequence<Phase>[8, 8] = sequence[Phase::Proposed, Phase::Open, Phase::Deferred,
+    Phase::Shown, Phase::Approved, Phase::Refused, Phase::Expired, Phase::Superseded] in
+  forall(p in sources:
+    account(p, false, true, true, true) = p
+    and account(p, true, false, false, true) = p
+    and account(p, true, false, true, false) = p
+    and account(p, true, false, true, true) =
+      (if p = Phase::Proposed or p = Phase::Open then Phase::Superseded else p)
+    and account(p, true, true, false, false) =
+      (if p = Phase::Proposed or p = Phase::Open or p = Phase::Deferred or p = Phase::Shown
+        then Phase::Superseded else p))
+}
+
+function checkGate using v(): Boolean pure { checkGateBase() and checkParentFence() and checkAccounting() }
