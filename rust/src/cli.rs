@@ -700,6 +700,12 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    run_with_authority(argv,cwd,home,out,err,None)
+}
+
+/// Run native dispatch with an independent deployment owner. Command-line
+/// arguments cannot configure this authority.
+pub fn run_with_authority(argv:Vec<OsString>,cwd:PathBuf,home:Option<PathBuf>,out:&mut dyn Write,err:&mut dyn Write,authority:Option<Box<dyn crate::workflow::Authority>>)->u8{
     let mut offer = |root: &Path, err: &mut dyn Write| {
         crate::update::offer(root, crate::runner::version(), err);
     };
@@ -710,7 +716,7 @@ pub fn run(
         err,
         offer: &mut offer,
     };
-    match dispatch(argv, &mut io) {
+    match match authority{None=>dispatch(argv,&mut io),Some(owner)=>dispatch_with(argv,&mut io,Some(owner))} {
         Ok(outcome) => outcome.code(),
         Err(CliError { outcome, message }) => {
             complain(io.err, &message);

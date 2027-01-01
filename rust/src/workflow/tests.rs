@@ -13,7 +13,7 @@ const M71:&str=include_str!("../../../spec/machines/workflow-run/machine.md");
 const M72:&str=include_str!("../../../spec/machines/workflow-gate/machine.md");
 const BEFORE:&str="2026-12-30T00:00:00.001Z";
 const DEADLINE:&str="2026-12-30T00:00:00.002Z";
-const MODEL:&str="309dd27211f4ec87f6e58abad1b330b40067036a";
+const IMPLEMENTATION:&str=env!("IX_FLOW_SOURCE_REVISION");
 fn contract(s:&str)->Value {
     let header=s.split("---").nth(1).unwrap();
     crate::yaml::parse(header).unwrap()["operating_contract"].clone()
@@ -50,7 +50,7 @@ fn cut(q:Request,pin:&Pinned,role:&str)->Cut{
         contracts:["M71","M72"].into_iter().map(|k|(k.into(),("ix://agent-ix/dev-team/FR-020".into(),"aba3ce767b18eb268c1bbbb18876d9297d0da7a9".into()))).collect(),
         facts:facts(),permitted:Some(true),read:true,read_token:true,human:human.then(||"person".into()),
         presentation:Some(("person".into(),"app-ref".into(),vec!["approve".into(),"refuse".into()])),automatic:Some("automatic/1".into()),
-        capability:Some(Capability::Enabled{implementation:MODEL.into(),approval:"deployed".into()}),cleared:Some("ready".into()),delegate_for:None,
+        capability:Some(Capability::Enabled{implementation:IMPLEMENTATION.into(),approval:"deployed".into()}),cleared:Some("ready".into()),delegate_for:None,
         custody:Some(Custody::Settled("checked".into())),clock:Some(("lab/runner".into(),"1".into())),verdicts:BTreeMap::new(),wait:None}
 }
 fn context<'a>(p:&'a Pinned,c:&'a Cut,now:&'a str)->Context<'a>{
@@ -360,7 +360,7 @@ fn cancellation_fences_a_still_deferred_generation_and_refusals_replay(){
     let first=execute(&s.store(),&s.lab,&q,None).unwrap_err();
     assert_eq!(first.code,ErrorCode::WorkflowControlUnsupported);
     assert_eq!(first.details.len(),6);
-    bad.capability=Some(Capability::Enabled{implementation:MODEL.into(),approval:"enabled".into()});
+    bad.capability=Some(Capability::Enabled{implementation:IMPLEMENTATION.into(),approval:"enabled".into()});
     s.lab.register(bad,BEFORE);
     assert_eq!(execute(&s.store(),&s.lab,&q,None).unwrap_err().details,first.details);
     let stale=s.offer(Command::Approve{token:token.clone()},"permitted_human");
@@ -411,4 +411,105 @@ fn decision_authority_and_clock_are_sampled_under_the_final_fence(){
     let phase=s.step(Command::Commit,"run_owner");
     assert_eq!(phase.instance.0["lifecycle"],"Completed");
     assert_eq!(phase.events[0].payload["event_kind"],"E285");
+}
+
+fn skill(root:&Path,data:&Value){
+    let dir=root.join("skill/workflows/review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(root.join("skill/SKILL.md"),"---\nmetadata:\n  ix-flow-workflows: ./workflows\n---\n").unwrap();
+    std::fs::write(dir.join("def.yaml"),data.to_string()).unwrap();
+}
+
+#[trace("FR-026-AC-2","FR-026-AC-3","FR-026-AC-6","FR-026-AC-7","FR-026-AC-8")]
+#[test]
+fn native_commands_use_the_joint_compare_and_never_infer_presentation_or_actor(){
+    let mut s=Scenario::new();
+    skill(s.dir.path(),&definition());
+    let command=|s:&Scenario,q:&Request,line:&[&str],enrolled:bool|{
+        let mut argv:Vec<std::ffi::OsString>=line.iter().map(Into::into).collect();
+        argv.extend(["--json","--state-dir",".","--request-key",&q.key,"--expected-revision",&q.revision.to_string()].into_iter().map(std::ffi::OsString::from));
+        if let Some(g)=&q.gate{argv.push("--gate-compare".into());argv.push(serde_json::to_string(g).unwrap().into())}
+        let mut out=Vec::new();let mut err=Vec::new();
+        let code=crate::cli::run_with_authority(argv,s.dir.path().to_owned(),None,&mut out,&mut err,enrolled.then(||Box::new(s.lab.clone()) as Box<dyn Authority>));
+        let value:Value=serde_json::from_slice(&out).unwrap_or_else(|_|panic!("code={code} {:?}",String::from_utf8_lossy(&err)));
+        assert_eq!(code==0,value["ok"]==true||value["state"]=="gate_deferred","{value}");
+        value
+    };
+    let admission=s.offer(Command::Create,"run_owner");
+    let q=admission.original.clone();s.lab.register(admission,BEFORE);
+    let line=["run","--path","skill","--id","demo"];
+    assert_eq!(command(&s,&q,&line,false)["error"]["code"],"workflow_evidence_unknown");
+    assert!(!s.dir.path().join("governed.json").exists());
+    assert_eq!(command(&s,&q,&line,true)["events"][0]["payload"]["event_kind"],"E284");
+    let shadow=crate::instance::Instance(json!({"id":"demo","stateVersion":0}));
+    assert!(s.store().create(&shadow).is_err());
+    assert!(s.store().append_and_save(Some(&json!("demo")),&[],shadow,Some(&json!(0))).is_err());
+    s.step(Command::Activate,"run_owner");
+    let advance=s.offer(Command::Advance{to:"publish".into()},"run_owner");s.lab.register(advance.clone(),BEFORE);
+    let reserved=command(&s,&advance.original,&["advance","demo","publish"],true);
+    assert_eq!(reserved["data"]["binding"],"M71-B10","{reserved}");
+    s.revision=reserved["data"]["stateVersion"].as_u64().unwrap();
+    s.compare=serde_json::from_value(reserved["data"]["gate"].clone()).unwrap();
+    s.step(Command::Propose,"workflow_reader");s.step(Command::Evaluate,"workflow_reader");
+    let deferred=s.step(Command::Decide,"gate_owner");
+    let token=deferred.instance.0["openGates"][0]["token"].as_str().unwrap();
+    s.step(Command::Observe,"gate_reader");
+    let mut c=s.offer(Command::Approve{token:token.into()},"permitted_human");let q=c.original.clone();
+    c.actor=ActorKind::Agent;s.lab.register(c.clone(),BEFORE);
+    let args=["ack","demo",token,"--reviewer","person"];
+    assert_eq!(command(&s,&q,&args,true)["error"]["code"],"gate_token_invalid");
+    c.actor=ActorKind::Human;s.lab.register(c,BEFORE);
+    let approved=command(&s,&q,&args,true);
+    assert_eq!(approved["events"][0]["payload"]["event_kind"],"E287");
+    assert_eq!(approved["data"]["phase"],"draft");
+    assert_eq!(approved["data"]["gateState"],"Acknowledged");
+    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().contains("\"event_kind\":\"E506\""));
+}
+
+#[trace("FR-026-AC-2","FR-026-AC-7","FR-026-AC-8")]
+#[test]
+fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict(){
+    use std::rc::Rc;
+    struct Counter(std::cell::Cell<u32>);
+    impl crate::js::Peer for Counter{
+        fn call(&self,_:&str,_:Value)->Result<Value>{self.0.set(self.0.get()+1);Err(blocked())}
+    }
+    let mut s=Scenario::new();
+    let mut d=definition();
+    d["transitions"][0]["invariants"]=json!(["checks"]);
+    d["governance"]["edges"]["draft->publish"]["evaluators"]=json!({"checks":"provider/1"});
+    s.pin=parse_definition(d.clone()).unwrap();
+    skill(s.dir.path(),&d);
+    let scripts=s.dir.path().join("skill/scripts");
+    std::fs::create_dir(&scripts).unwrap();
+    std::fs::write(scripts.join("invariants.js"),"unqualified").unwrap();
+    let counter=Rc::new(Counter(std::cell::Cell::new(0)));
+    let runner=||crate::runner::Runner::new(s.dir.path().into(),Path::new(".")).with_peer(counter.clone(),vec!["checks".into()]);
+    let create=crate::runner::CreateInput{id:Some("demo".into()),skill_path:Some("skill".into()),..Default::default()};
+    assert_eq!(runner().create(&create).error().unwrap().code,ErrorCode::EvidenceUnknown);
+    s.start();
+    let mut c=s.offer(Command::Advance{to:"publish".into()},"run_owner");
+    c.verdicts.insert("checks".into(),Verdict{evaluator:"provider/2".into(),input:"changed".into(),passed:true,receipt:"mismatched".into()});
+    let q=c.original.clone();s.lab.register(c,BEFORE);
+    let run=crate::runner::Runner::new(s.dir.path().into(),Path::new(".")).with_peer(counter.clone(),vec!["checks".into()]).with_request(q.key,q.revision,q.gate).with_authority(Box::new(s.lab.clone()));
+    assert_eq!(run.advance("demo","publish").error().unwrap().code,ErrorCode::EvidenceUnknown);
+    assert_eq!(counter.0.get(),0);
+    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().contains("\"event_kind\":\"E505\""));
+}
+
+#[trace("FR-026-AC-3","FR-026-AC-4","FR-026-AC-6")]
+#[test]
+fn two_decisions_at_same_revision_commit_once(){
+    let mut s=Scenario::new();let token=s.defer();
+    let binding=Arc::new(std::sync::Barrier::new(2));
+    let contenders=[Command::Approve{token:token.clone()},Command::Refuse{token,reason:"details".into()}];
+    let handles:Vec<_>=contenders.into_iter().map(|cmd|{
+        let c=s.offer(cmd,"permitted_human");let q=c.original.clone();s.lab.register(c,BEFORE);
+        let store=s.store();let lab=s.lab.clone();let barrier=binding.clone();
+        std::thread::spawn(move||{barrier.wait();execute(&store,&lab,&q,None)})
+    }).collect();
+    let results:Vec<_>=handles.into_iter().map(|h|h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|result|result.is_ok()).count(),1);
+    assert_eq!(results.iter().find_map(|x|x.as_ref().err()).unwrap().code,ErrorCode::StateVersionMismatch);
+    assert_eq!(std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().matches("\"event_kind\":\"E287\"").count(),1)
 }

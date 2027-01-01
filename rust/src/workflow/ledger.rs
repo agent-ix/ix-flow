@@ -261,7 +261,7 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
             Some(Capability::Enabled {
                 implementation,
                 approval,
-            }) if implementation == selection::MODEL && !approval.is_empty() => (),
+            }) if implementation == env!("IX_FLOW_SOURCE_REVISION") && implementation.len()==40 && !approval.is_empty() => (),
             Some(Capability::Disabled(proof)) if !proof.is_empty() => {
                 return Err(refuse(
                     q,

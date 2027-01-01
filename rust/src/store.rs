@@ -150,6 +150,7 @@ impl Store {
     /// Reads a run.
     #[implements("FR-012-AC-1", "FR-012-AC-4")]
     pub fn get(&self, id: &str) -> Result<Instance> {
+        crate::workflow::check_local(&self.root,id)?;
         self.maybe_get(id)?.ok_or_else(|| {
             CoreError::new(
                 ErrorCode::InstanceNotFound,
@@ -193,7 +194,6 @@ impl Store {
         let name = jsv::string(id);
         self.maybe_get(&name)?;
         let _lock = self.lock()?;
-        crate::workflow::check_local(&self.root, &name)?;
         let current = self.get(&name).map_err(|mut e| {
             // The error reports the id as the run holds it, which need not be
             // a string.
