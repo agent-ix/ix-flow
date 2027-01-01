@@ -11,6 +11,14 @@ use std::path::Path;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Refusal {
+    code: String,
+    message: String,
+    details: Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
     request: Request,
     issuer: String,
@@ -32,7 +40,7 @@ struct Record {
     row: String,
     run: Option<Run>,
     event: Option<Event>,
-    refusal: Option<(String, Map<String, Value>)>,
+    refusal: Option<Refusal>,
     previous: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -779,9 +787,13 @@ pub(super) fn transact(
         if c.original != *q {
             return Err(unknown("original request"));
         }
-        if let Some((name, details)) = &original.refusal {
-            let code = ErrorCode::parse(name).ok_or_else(|| unknown("refusal code"))?;
-            return Err(CoreError::new(code, name, Value::Object(details.clone())));
+        if let Some(refusal) = &original.refusal {
+            let code = ErrorCode::parse(&refusal.code).ok_or_else(|| unknown("refusal code"))?;
+            return Err(CoreError::new(
+                code,
+                &refusal.message,
+                Value::Object(refusal.details.clone()),
+            ));
         }
         let mut replay = project(
             original
@@ -963,9 +975,14 @@ pub(super) fn transact(
                         q.command,
                         Command::Approve { .. } | Command::Refuse { .. } | Command::Present { .. }
                     ) && e.code == ErrorCode::WorkflowBlocked
-                        && !e.details.contains_key("selection"))) =>
+                        && e.details.get("selection").and_then(Value::as_str)
+                            != Some("waiting"))) =>
         {
-            record.refusal = Some((e.code.as_str().into(), e.details.clone()));
+            record.refusal = Some(Refusal {
+                code: e.code.as_str().into(),
+                message: e.message.clone(),
+                details: e.details.clone(),
+            });
             Err(e)
         }
         Err(e) => return Err(e),

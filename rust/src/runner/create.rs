@@ -82,6 +82,7 @@ impl Runner {
             &self.js,
             input.definition_name.as_deref(),
             self.coordinates.is_some(),
+            None,
         )?;
         let shown = root.to_string_lossy().into_owned();
         if workflows.is_empty() {
@@ -119,19 +120,25 @@ impl Runner {
     }
 
     /// Loads the definition a run is pinned to.
-    #[implements("FR-003-AC-5", "FR-026-AC-7")]
+    #[implements("FR-003-AC-5", "FR-026-AC-7", "FR-026-AC-8")]
     pub(super) fn resolve(&self, instance: &Instance) -> Result<Workflow> {
         let name = instance.get("defName").and_then(Value::as_str);
         let reference = instance.get("skillPath");
+        let hash = instance.get("defHash").and_then(Value::as_str);
         let found = if jsv::truthy(reference) {
-            crate::skill::load_selected(&self.skill_root(reference)?, &self.js, name, false)?
-                .into_iter()
-                .find(|w| Some(w.pinned.def.name.as_str()) == name)
+            crate::skill::load_selected(
+                &self.skill_root(reference)?,
+                &self.js,
+                name,
+                name.is_none() || hash.is_none(),
+                hash,
+            )?
+            .into_iter()
+            .find(|w| Some(w.pinned.def.name.as_str()) == name)
         } else {
             name.and_then(|name| self.registry.get(name))
                 .map(|(_, w)| w.clone())
         };
-        let hash = instance.get("defHash").and_then(Value::as_str);
         found
             .filter(|w| Some(w.pinned.content_hash.as_str()) == hash)
             .filter(|w| w.pinned.def.governance.is_none())

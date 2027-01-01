@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 mod accounting;
+mod boundaries;
 mod oracle;
 
 const M71: &str = include_str!("../../../spec/machines/workflow-run/machine.md");
@@ -614,6 +615,11 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
                         .join(format!("../spec/events/{}.md", tail(&events[0]))),
                 )
                 .unwrap();
+                let title = schema
+                    .lines()
+                    .find_map(|s| s.strip_prefix("title: "))
+                    .unwrap();
+                assert_eq!(e.kind, title.trim_matches('"'), "{id}");
                 let schema: Value = serde_json::from_str(
                     schema
                         .split("```json")

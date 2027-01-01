@@ -27,7 +27,7 @@ pub(super) fn result(r: &Run, n: u8, gate: bool, to: &str) -> Run {
             }
             17..=24 => {
                 g.token = None;
-                g.outcome = if n % 2 == 0 {
+                g.outcome = if n.is_multiple_of(2) {
                     r.committed.as_ref().map(|(_, id)| id.clone())
                 } else {
                     r.cancellation.clone()

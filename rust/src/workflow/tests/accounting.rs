@@ -44,7 +44,7 @@ pub(super) fn staged_account(n: u8) -> (Scenario, Cut) {
         advance.events[0].id
     );
     s.step(Observe, "gate_reader");
-    if n % 2 == 1 {
+    if !n.is_multiple_of(2) {
         s.step(
             Cancel {
                 reason: "withdrawn".into(),
@@ -89,13 +89,13 @@ fn delayed_accounting_joins_original_receipts_without_replacing_the_current_gene
         let before = std::fs::read(&path).unwrap();
         let original: Value = serde_json::from_slice(&before).unwrap();
         let records = original["records"].as_array().unwrap();
-        let phase = if n % 2 == 0 { "E285" } else { "E504" };
+        let phase = if n.is_multiple_of(2) { "E285" } else { "E504" };
         assert_eq!(
             records
                 .iter()
                 .filter(|v| v["event"]["payload"]["event_kind"] == "E505")
                 .count(),
-            if n % 2 == 0 { 2 } else { 1 }
+            if n.is_multiple_of(2) { 2 } else { 1 }
         );
         assert_eq!(
             records
@@ -139,7 +139,7 @@ fn delayed_accounting_joins_original_receipts_without_replacing_the_current_gene
         assert!(replay.events.is_empty());
         assert_eq!(bytes, std::fs::read(&path).unwrap());
         let read = s.step(Command::Read, "run_owner");
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             assert_eq!(read.instance.0["gateState"], "AutoAcknowledged");
             assert_eq!(read.instance.0["records"]["phase"], s.records["E285"]);
             assert_eq!(read.instance.0["phase"], "revise");
