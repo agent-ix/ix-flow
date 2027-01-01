@@ -18,6 +18,9 @@ struct Record {
     authorization: Proof,
     cause: Proof,
     evaluators: BTreeMap<String, Verdict>,
+    // Delayed accounting applies to the exact prior receipt. The current
+    // run and the actual disposition of that generation remain immutable.
+    accounted: Option<Gate>,
     invocation: String,
     assignment: Option<Assignment>,
     definition_hash: String,
@@ -80,6 +83,8 @@ impl Ledger {
         let mut keys = BTreeSet::new();
         let mut invocations = BTreeSet::new();
         let mut originals = BTreeMap::new();
+        let mut accounted = BTreeSet::new();
+        let mut consumed = BTreeSet::new();
         let mut heads = BTreeMap::<&str, &Run>::new();
         let mut events = BTreeMap::<&str, Vec<Value>>::new();
         for record in &self.records {
@@ -110,8 +115,34 @@ impl Ledger {
                 return Err(unknown("run identity"));
             }
             if let Some(prior) = heads.insert(&q.run, r) {
-                if prior.compare() != q.gate
-                    || prior.definition != r.definition
+                if let Some(after) = &record.accounted {
+                    let id = gate_source(&record.evidence)?;
+                    let source = originals
+                        .get(id)
+                        .copied()
+                        .ok_or_else(|| unknown("original gate receipt"))?;
+                    let historical = accounting_view(prior, q, source)?;
+                    let mut expected = historical.gate()?.clone();
+                    let n = gate::account(&historical, &mut expected)?;
+                    expected.compare.revision = bump(expected.compare.revision)?;
+                    let fact = if n % 2 == 0 { "E285" } else { "E504" };
+                    if r != prior
+                        || record.event.is_some()
+                        || after != &expected
+                        || after.state != GateState::Superseded
+                        || record.row != selection::Binding::gate(n)?.id()
+                        || consumed.contains(after.original.e505.as_str())
+                        || !accounted.insert(after.original.e505.as_str())
+                        || record.evidence.get(fact).is_none_or(|e| {
+                            e.authority != "M71" || Some(&e.reference) != after.outcome.as_ref()
+                        })
+                    {
+                        return Err(unknown("delayed accounting"));
+                    }
+                } else if prior.compare() != q.gate {
+                    return Err(unknown("gate compare"));
+                }
+                if prior.definition != r.definition
                     || prior.invocation != r.invocation
                     || prior.revision != q.revision
                     || r.revision
@@ -125,6 +156,7 @@ impl Ledger {
                 }
                 if record.row.starts_with("M72-")
                     && record.row != "M72-admission"
+                    && record.accounted.is_none()
                     && r.gate()?.compare.revision != bump(prior.gate()?.compare.revision)?
                 {
                     return Err(unknown("gate revision"));
@@ -162,6 +194,9 @@ impl Ledger {
                 return Err(unknown("duplicate receipt"));
             }
             verify_joins(r, &originals)?;
+            if let Some((p, _)) = &r.committed {
+                consumed.insert(p.e505.as_str());
+            }
         }
         if self.head != previous {
             return Err(unknown("ledger head"));
@@ -202,6 +237,50 @@ impl Ledger {
             .verify()?;
         store::replace(&root.join("governed.json"), &bytes, true)?;
         sync(root).map_err(io)
+    }
+}
+
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn gate_source(facts: &BTreeMap<String, Proof>) -> Result<&str> {
+    facts
+        .get("M72-GateBinding")
+        .filter(|p| p.authority == "M72")
+        .map(|p| p.reference.as_str())
+        .ok_or_else(|| unknown("M72-GateBinding"))
+}
+
+/// A delayed pending view is reconstructed from the independently named
+/// M72 receipt at the current M71 cut. Never install it as the active gate.
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Run> {
+    let old = source
+        .run
+        .as_ref()
+        .ok_or_else(|| unknown("pending gate receipt"))?;
+    let g = old.current_gate()?;
+    if q.command != Command::Account
+        || q.gate.as_ref() != Some(&g.compare)
+        || !source.row.starts_with("M72-")
+        || source.accounted.is_some()
+        || current.id != old.id
+        || current.definition != old.definition
+        || current.invocation != old.invocation
+        || current.revision <= old.revision
+        || g.outcome.is_some()
+        || current.compare() == q.gate
+    {
+        return Err(unknown("displaced gate"));
+    }
+    let mut view = current.clone();
+    view.gate = Some(g.clone());
+    Ok(view)
+}
+
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn expose_account(reply: &mut Reply, gate: Option<&Gate>) {
+    if let Some(g) = gate {
+        reply.instance.0["accountedGate"] =
+            json!({"gate":g.compare,"state":g.state,"advance":g.original.e505,"outcome":g.outcome});
     }
 }
 
@@ -704,7 +783,7 @@ pub(super) fn transact(
             let code = ErrorCode::parse(name).ok_or_else(|| unknown("refusal code"))?;
             return Err(CoreError::new(code, name, Value::Object(details.clone())));
         }
-        return project(
+        let mut replay = project(
             original
                 .run
                 .as_ref()
@@ -714,7 +793,9 @@ pub(super) fn transact(
             Vec::new(),
             true,
             Some((&original.original, &original.evidence)),
-        );
+        )?;
+        expose_account(&mut replay, original.accounted.as_ref());
+        return Ok(replay);
     }
     if c.original != *q {
         return Err(unknown("original request"));
@@ -779,6 +860,7 @@ pub(super) fn transact(
         authorization: c.authorization.clone(),
         cause: c.cause.clone(),
         evaluators: BTreeMap::new(),
+        accounted: None,
         invocation: c.invocation.clone(),
         assignment: c.assignment.clone(),
         definition_hash: c.definition_hash.clone(),
@@ -793,8 +875,42 @@ pub(super) fn transact(
         refusal: None,
         previous: ledger.head.clone(),
     };
-    let result = match decide(&ctx, current) {
-        Ok(movement) => {
+    let delayed = if let Some(r) =
+        current.filter(|r| q.command == Command::Account && q.gate != r.compare())
+    {
+        let id = gate_source(&c.facts)?;
+        let source = ledger
+            .records
+            .iter()
+            .find(|rec| rec.original == id)
+            .ok_or_else(|| unknown("original gate receipt"))?;
+        let view = accounting_view(r, q, source)?;
+        let original = &view.gate()?.original.e505;
+        if ledger.records.iter().any(|rec| {
+            rec.accounted
+                .as_ref()
+                .is_some_and(|g| &g.original.e505 == original)
+                || rec
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.committed.as_ref())
+                    .is_some_and(|(p, _)| &p.e505 == original)
+        }) {
+            return Err(blocked());
+        }
+        Some(view)
+    } else {
+        None
+    };
+    let result = match decide(&ctx, delayed.as_ref().or(current)) {
+        Ok(mut movement) => {
+            if delayed.is_some() {
+                if movement.run.gate()?.state != GateState::Superseded {
+                    return Err(unknown("supersession"));
+                }
+                record.accounted = movement.run.gate.take();
+                movement.run = current.cloned().ok_or_else(|| unknown("current run"))?;
+            }
             if !movement.effects.is_empty() {
                 return Err(unknown("unauthorized effect"));
             }
@@ -806,6 +922,7 @@ pub(super) fn transact(
                 false,
                 (!movement.projection).then_some((&id, &movement.evidence)),
             )?;
+            expose_account(&mut projected, record.accounted.as_ref());
             if movement.projection {
                 if let Command::Recipe { name } = &q.command {
                     projected.steps = pinned

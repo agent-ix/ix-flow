@@ -104,7 +104,7 @@ fn check_clock(ctx: &Context<'_>, g: &Gate) -> Result<()> {
 }
 
 #[implements("FR-026-AC-3")]
-fn account(r: &Run, g: &mut Gate) -> Result<u8> {
+pub(super) fn account(r: &Run, g: &mut Gate) -> Result<u8> {
     use GateState::*;
     if matches!(g.state, Acknowledged | AutoAcknowledged) {
         if r.committed.as_ref().is_some_and(|(p, id)| {

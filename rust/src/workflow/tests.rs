@@ -9,6 +9,9 @@ use selection::{Binding, Eligibility};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+mod accounting;
+mod oracle;
+
 const M71: &str = include_str!("../../../spec/machines/workflow-run/machine.md");
 const M72: &str = include_str!("../../../spec/machines/workflow-gate/machine.md");
 const BEFORE: &str = "2026-12-30T00:00:00.001Z";
@@ -231,6 +234,22 @@ fn input(number: u8, gate: bool) -> Command {
     }
 }
 fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
+    if gate && (17..=24).contains(&n) {
+        let (s, c) = accounting::staged_account(n);
+        let journal: Value =
+            serde_json::from_slice(&std::fs::read(s.dir.path().join("governed.json")).unwrap())
+                .unwrap();
+        let records = journal["records"].as_array().unwrap();
+        let mut r: Run = serde_json::from_value(records.last().unwrap()["run"].clone()).unwrap();
+        let original = records
+            .iter()
+            .find(|entry| entry["original"] == c.facts["M72-GateBinding"].reference)
+            .unwrap();
+        r.gate = serde_json::from_value(original["run"]["gate"].clone()).unwrap();
+        assert_eq!(json!(r.gate().unwrap().state), from);
+        assert_eq!(c.role, role);
+        return (s.pin, c, r);
+    }
     let mut d = definition();
     let rule = &mut d["governance"]["edges"]["draft->publish"];
     let needs = match (gate, n) {
@@ -350,21 +369,6 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
         r.generation = 1;
         r.pending = Some(p.clone());
         r.gate = Some(g);
-        if gate && matches!(n, 17 | 19 | 21 | 23) {
-            r.state = State::Cancelled;
-            r.cancellation = Some("cancel".into())
-        }
-        if gate && matches!(n, 18 | 20 | 22 | 24) {
-            let other = Reservation {
-                to: "revise".into(),
-                generation: 2,
-                predecessor: 5,
-                e505: "another".into(),
-                ..p.clone()
-            };
-            r.phase = other.to.clone();
-            r.committed = Some((other, "committed".into()));
-        }
         if matches!((gate, n), (false, 33 | 34) | (true, 25 | 26)) {
             if gate {
                 r.phase = p.to.clone();
@@ -508,6 +512,13 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
             };
             let m = apply(&c).unwrap_or_else(|e| panic!("{id}: {e:?}"));
             assert_eq!(m.row, id);
+            let expected = oracle::result(&r, n, gate, to);
+            assert_eq!(m.run, expected, "{id}");
+            assert_eq!(
+                m.projection,
+                if gate { n >= 25 } else { matches!(n, 33 | 34) },
+                "{id}"
+            );
             let trigger = tail(&row["event"]);
             let local = super::input::qualify(
                 &context(
@@ -562,7 +573,7 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
             if gate {
                 assert_eq!(
                     m.run.gate().unwrap().compare.revision,
-                    2 + u64::from(n < 25)
+                    r.gate().unwrap().compare.revision + u64::from(n < 25)
                 );
                 assert_eq!(m.run.phase, r.phase)
             } else if !matches!(n, 15 | 16 | 33 | 34) {
@@ -575,6 +586,25 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
             let events = row["emitted_events"].as_array().unwrap();
             assert_eq!(events.len(), usize::from(m.event.is_some()), "{id}");
             if let Some(e) = m.event {
+                let output = tail(&events[0]);
+                let expected_evidence = binding
+                    .facts
+                    .iter()
+                    .map(|&name| (name.to_owned(), c.facts[name].clone()))
+                    .collect();
+                assert_eq!(
+                    e.payload,
+                    oracle::event(output, n, &expected, &c, &expected_evidence),
+                    "{id}"
+                );
+                assert_eq!(e.id, "evt_local");
+                assert_eq!(e.actor.kind, c.actor);
+                assert_eq!(e.actor.id, c.principal);
+                assert!(
+                    e.actor.ack_token.is_none() && e.extra.is_empty() && e.actor.extra.is_empty()
+                );
+                assert_eq!(e.prev_hash, GENESIS_HASH);
+                assert_eq!(e.ts, if output == "E507" { DEADLINE } else { BEFORE });
                 assert_eq!(e.payload["event_kind"], tail(&events[0]));
                 assert_eq!(e.payload["payload"]["occurred_at"], e.ts);
                 assert_eq!(e.hash, e.expected_hash());
