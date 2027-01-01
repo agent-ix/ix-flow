@@ -1,25 +1,27 @@
 //! Independent interface oracle from the published operating contract and
 //! Markdown state tables. Fixtures supply facts, never a selected row.
 use super::*;
-use crate::event::{ActorKind,GENESIS_HASH};
 use crate::definition::parse_definition;
-use ix_trace_rs::trace;
-use selection::{Binding,Eligibility};
-use std::sync::{Arc,Mutex,MutexGuard};
-use std::path::Path;
+use crate::event::{ActorKind, GENESIS_HASH};
 use crate::store::Store;
+use ix_trace_rs::trace;
+use selection::{Binding, Eligibility};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
-const M71:&str=include_str!("../../../spec/machines/workflow-run/machine.md");
-const M72:&str=include_str!("../../../spec/machines/workflow-gate/machine.md");
-const BEFORE:&str="2026-12-30T00:00:00.001Z";
-const DEADLINE:&str="2026-12-30T00:00:00.002Z";
-const IMPLEMENTATION:&str=env!("IX_FLOW_SOURCE_REVISION");
-fn contract(s:&str)->Value {
-    let header=s.split("---").nth(1).unwrap();
+const M71: &str = include_str!("../../../spec/machines/workflow-run/machine.md");
+const M72: &str = include_str!("../../../spec/machines/workflow-gate/machine.md");
+const BEFORE: &str = "2026-12-30T00:00:00.001Z";
+const DEADLINE: &str = "2026-12-30T00:00:00.002Z";
+const IMPLEMENTATION: &str = env!("IX_FLOW_SOURCE_REVISION");
+fn contract(s: &str) -> Value {
+    let header = s.split("---").nth(1).unwrap();
     crate::yaml::parse(header).unwrap()["operating_contract"].clone()
 }
-fn tail(s:&Value)->&str{s.as_str().unwrap().rsplit('/').next().unwrap()}
-fn definition()->Value {
+fn tail(s: &Value) -> &str {
+    s.as_str().unwrap().rsplit('/').next().unwrap()
+}
+fn definition() -> Value {
     json!({
         "name":"review","version":"1","initialPhase":"draft",
         "phases":[{"name":"draft"},{"name":"publish","terminal":true},{"name":"revise"}],
@@ -30,487 +32,1128 @@ fn definition()->Value {
         "governance":{"revision":"method/1","participants":["actor"],"edges":{"draft->publish":{"human":"person","deadline":DEADLINE},"draft->revise":{"automatic":"automatic/1"}}}
     })
 }
-fn facts()->BTreeMap<String,Proof>{
-    let mut all=BTreeMap::new();
-    for spec in [M71,M72]{
-        for guard in contract(spec)["guards"].as_array().unwrap(){
-            for e in guard["evidence"].as_array().unwrap(){
-                let name=tail(&e["fact"]);
-                all.insert(name.into(),Proof{authority:tail(&e["authority"]).into(),reference:format!("record/{name}")});
+fn facts() -> BTreeMap<String, Proof> {
+    let mut all = BTreeMap::new();
+    for spec in [M71, M72] {
+        for guard in contract(spec)["guards"].as_array().unwrap() {
+            for e in guard["evidence"].as_array().unwrap() {
+                let name = tail(&e["fact"]);
+                all.insert(
+                    name.into(),
+                    Proof {
+                        authority: tail(&e["authority"]).into(),
+                        reference: format!("record/{name}"),
+                    },
+                );
             }
         }
     }
     all
 }
 
-fn request(command:Command)->Request{Request{run:"demo".into(),key:"input".into(),revision:0,gate:None,command}}
-fn cut(q:Request,pin:&Pinned,role:&str)->Cut{
-    let human=role=="permitted_human";
-    Cut{original:q,principal:if human{"person"}else{"actor"}.into(),actor:if human{ActorKind::Human}else{ActorKind::Service},issuer:"lab".into(),role:role.into(),invocation:"Board/intent".into(),definition_hash:pin.content_hash.clone(),assignment:None,current_assignment:None,
-        contracts:["M71","M72"].into_iter().map(|k|(k.into(),("ix://agent-ix/dev-team/FR-020".into(),"aba3ce767b18eb268c1bbbb18876d9297d0da7a9".into()))).collect(),
-        facts:facts(),permitted:Some(true),read:true,read_token:true,human:human.then(||"person".into()),
-        presentation:Some(("person".into(),"app-ref".into(),vec!["approve".into(),"refuse".into()])),automatic:Some("automatic/1".into()),
-        capability:Some(Capability::Enabled{implementation:IMPLEMENTATION.into(),approval:"deployed".into()}),cleared:Some("ready".into()),delegate_for:None,
-        custody:Some(Custody::Settled("checked".into())),clock:Some(("lab/runner".into(),"1".into())),verdicts:BTreeMap::new(),wait:None}
+fn request(command: Command) -> Request {
+    Request {
+        run: "demo".into(),
+        key: "input".into(),
+        revision: 0,
+        gate: None,
+        command,
+    }
 }
-fn context<'a>(p:&'a Pinned,c:&'a Cut,now:&'a str)->Context<'a>{
-    Context{request:&c.original,cut:c,pinned:p,policy:p.def.governance.as_ref().unwrap(),now,id:"evt_local",previous:GENESIS_HASH}
+fn cut(q: Request, pin: &Pinned, role: &str) -> Cut {
+    let human = role == "permitted_human";
+    Cut {
+        original: q,
+        principal: if human { "person" } else { "actor" }.into(),
+        actor: if human {
+            ActorKind::Human
+        } else {
+            ActorKind::Service
+        },
+        issuer: "lab".into(),
+        role: role.into(),
+        invocation: "Board/intent".into(),
+        definition_hash: pin.content_hash.clone(),
+        assignment: None,
+        current_assignment: None,
+        consumer: None,
+        contracts: ["M71", "M72"]
+            .into_iter()
+            .map(|k| {
+                (
+                    k.into(),
+                    (
+                        "ix://agent-ix/dev-team/FR-020".into(),
+                        "aba3ce767b18eb268c1bbbb18876d9297d0da7a9".into(),
+                    ),
+                )
+            })
+            .collect(),
+        facts: facts(),
+        permitted: Some(true),
+        read: true,
+        read_token: true,
+        human: human.then(|| "person".into()),
+        presentation: Some((
+            "person".into(),
+            "app-ref".into(),
+            vec!["approve".into(), "refuse".into()],
+        )),
+        automatic: Some("automatic/1".into()),
+        capability: Some(Capability::Enabled {
+            implementation: IMPLEMENTATION.into(),
+            approval: "deployed".into(),
+        }),
+        cleared: Some("ready".into()),
+        delegate_for: None,
+        custody: Some(Custody::Settled("checked".into())),
+        clock: Some(("lab/runner".into(), "1".into())),
+        verdicts: BTreeMap::new(),
+        wait: None,
+    }
 }
-fn item(id:&str)->Map<String,Value>{json!({"id":id}).as_object().unwrap().clone()}
-fn link()->Prerequisite{Prerequisite::Link{kind:"rel".into(),source:"a".into(),target:"b".into()}}
-fn input(number:u8,gate:bool)->Command{
+fn context<'a>(p: &'a Pinned, c: &'a Cut, now: &'a str) -> Context<'a> {
+    Context {
+        request: &c.original,
+        cut: c,
+        pinned: p,
+        policy: p.def.governance.as_ref().unwrap(),
+        now,
+        id: "evt_local",
+        previous: GENESIS_HASH,
+    }
+}
+fn item(id: &str) -> Map<String, Value> {
+    json!({"id":id}).as_object().unwrap().clone()
+}
+fn link() -> Prerequisite {
+    Prerequisite::Link {
+        kind: "rel".into(),
+        source: "a".into(),
+        target: "b".into(),
+    }
+}
+fn input(number: u8, gate: bool) -> Command {
     use Command::*;
-    if gate{return match number{
-        1..=7=>Evaluate,8|9=>Decide,10=>Present{token:"app-ref".into()},11|14=>Approve{token:"app-ref".into()},
-        12|15=>Refuse{token:"app-ref".into(),reason:"changes".into()},13|16=>Due,17..=26=>Account,_=>unreachable!()
-    }}
-    match number{
-        1|37=>Seed{kind:"system".into(),item:item("first")},
-        2|4|7=>Add{kind:"note".into(),item:item("first")},
-        3=>Activate,
-        5|8=>Update{kind:"note".into(),id:"a".into(),patch:item("ignored")},
-        6|9|38=>Link{kind:"rel".into(),source:"a".into(),target:"b".into()},
-        10|11=>Advance{to:"publish".into()},
-        12|13|39=>Answer{interview:"form".into(),answers:if number==13{json!({"name":"A"})}else{json!({"name":"A","title":"B"})}.as_object().unwrap().clone()},
-        14|17..=20=>Observe,15|16=>Commit,21..=23=>Hold{cause:"pause".into(),condition:"ready".into()},24=>Resume{hold:"hold".into()},
-        25..=29|44=>Cancel{reason:"stop".into()},
-        30..=36|40..=43=>Recover,_=>unreachable!()
+    if gate {
+        return match number {
+            1..=7 => Evaluate,
+            8 | 9 => Decide,
+            10 => Present {
+                token: "app-ref".into(),
+            },
+            11 | 14 => Approve {
+                token: "app-ref".into(),
+            },
+            12 | 15 => Refuse {
+                token: "app-ref".into(),
+                reason: "changes".into(),
+            },
+            13 | 16 => Due,
+            17..=26 => Account,
+            _ => unreachable!(),
+        };
+    }
+    match number {
+        1 | 37 => Seed {
+            kind: "system".into(),
+            item: item("first"),
+        },
+        2 | 4 | 7 => Add {
+            kind: "note".into(),
+            item: item("first"),
+        },
+        3 => Activate,
+        5 | 8 => Update {
+            kind: "note".into(),
+            id: "a".into(),
+            patch: item("ignored"),
+        },
+        6 | 9 | 38 => Link {
+            kind: "rel".into(),
+            source: "a".into(),
+            target: "b".into(),
+        },
+        10 | 11 => Advance {
+            to: "publish".into(),
+        },
+        12 | 13 | 39 => Answer {
+            interview: "form".into(),
+            answers: if number == 13 {
+                json!({"name":"A"})
+            } else {
+                json!({"name":"A","title":"B"})
+            }
+            .as_object()
+            .unwrap()
+            .clone(),
+        },
+        14 | 17..=20 => Observe,
+        15 | 16 => Commit,
+        21..=23 => Hold {
+            cause: "pause".into(),
+            condition: "ready".into(),
+        },
+        24 => Resume {
+            hold: "hold".into(),
+        },
+        25..=29 | 44 => Cancel {
+            reason: "stop".into(),
+        },
+        30..=36 | 40..=43 => Recover,
+        _ => unreachable!(),
     }
 }
-fn fixture(n:u8,gate:bool,from:&str,role:&str)->(Pinned,Cut,Run){
-    let mut d=definition();
-    let rule=&mut d["governance"]["edges"]["draft->publish"];
-    let needs=match (gate,n) {
-        (true,3|5|7)|(false,37|44)=>vec![Prerequisite::Seed("system".into())],
-        (false,38)=>vec![link()],
-        (false,39)=>vec![Prerequisite::Interview("form".into())],
-        _=>vec![]
+fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
+    let mut d = definition();
+    let rule = &mut d["governance"]["edges"]["draft->publish"];
+    let needs = match (gate, n) {
+        (true, 3 | 5 | 7) | (false, 37 | 44) => vec![Prerequisite::Seed("system".into())],
+        (false, 38) => vec![link()],
+        (false, 39) => vec![Prerequisite::Interview("form".into())],
+        _ => vec![],
     };
-    rule["prerequisites"]=json!(needs);
-    if !gate&&n==1{d["governance"]["bootstrap"]=json!("system")}
-    if !gate&&matches!(n,11..=13){
-        d["transitions"][0]["invariants"]=json!(["interview.complete:form"]);
-        d["governance"]["edges"]["draft->publish"]["evaluators"]=json!({"interview.complete:form":"ix-flow/interview.complete@1"});
+    rule["prerequisites"] = json!(needs);
+    if !gate && n == 1 {
+        d["governance"]["bootstrap"] = json!("system")
     }
-    let pin=parse_definition(d).unwrap();
-    let mut c=cut(request(input(n,gate)),&pin,role);
-    let original=cut(request(Command::Create),&pin,"run_owner");
-    let mut r=run::admit(&context(&pin,&original,BEFORE)).unwrap().run;
-    r.revision=6;
-    r.state=if gate{State::Advancing}else{serde_json::from_value(json!(from)).unwrap()};
-    if r.state==State::Held{r.hold=Some(("hold".into(),"actor".into(),"ready".into()))}
-    if r.state==State::AwaitingInput{r.obligation=Some("publish".into());r.missing=vec!["form:name".into(),"form:title".into()]}
-    r.items.insert("note".into(),[("a".into(),item("a")),("b".into(),item("b"))].into_iter().collect());
-    if gate || matches!(n,14..=20|23|28|30..=44){
-        let auto=if gate{n==8||n==26}else{matches!(n,14|15|33)};
-        let mut p=Reservation{key:"advance".into(),from:"draft".into(),to:if auto{"revise"}else{"publish"}.into(),predecessor:3,e505:"reserve".into(),generation:1,observed:None,supplemental:None};
-        if gate&&matches!(n,2..=7){
-            p.supplemental=Some((match n{2|3=>"item.system_seeded",4|5=>"items.linked",_=>"interview.answers_recorded"}.into(),"supplement".into()))
-        }
-        let state=if gate{serde_json::from_value(json!(from)).unwrap()}else{match n{
-            14|15|33=>GateState::AutoAcknowledged,16|18|32|34|36=>GateState::Acknowledged,19|40|42=>GateState::Refused,20|41|43=>GateState::Expired,37..=39|44=>GateState::Proposed,_=>GateState::Deferred,
-        }};
-        if matches!((gate,n),(false,15|16|33|34)|(true,25|26)){p.observed=Some("result".into())}
-        let g=Gate{compare:Compare{advance:p.key.clone(),generation:1,revision:2},state,original:p.clone(),token:Some("app-ref".into()),deferred:Some("deferral".into()),presented:None,
-            outcome:matches!(state,GateState::Acknowledged|GateState::AutoAcknowledged|GateState::Refused|GateState::Expired).then(||"result".into()),deadline:Some(DEADLINE.into()),clock:c.clock.clone(),registration:Some("armed".into()),closed:None,evaluated:None,missing:needs.into_iter().collect()};
-        r.generation=1;r.pending=Some(p.clone());r.gate=Some(g);
-        if gate&&matches!(n,17|19|21|23){r.state=State::Cancelled;r.cancellation=Some("cancel".into())}
-        if gate&&matches!(n,18|20|22|24){
-            let other=Reservation{to:"revise".into(),generation:2,predecessor:5,e505:"another".into(),..p.clone()};
-            r.phase=other.to.clone();r.committed=Some((other,"committed".into()));
-        }
-        if matches!((gate,n),(false,33|34)|(true,25|26)){
-            if gate{r.phase=p.to.clone();r.pending=None}
-            r.committed=Some((p,"committed".into()))
-        }
-        if !gate&&n==30{r.gate=None;c.custody=Some(Custody::NeverApplied("final".into()))}
+    if !gate && matches!(n, 11..=13) {
+        d["transitions"][0]["invariants"] = json!(["interview.complete:form"]);
+        d["governance"]["edges"]["draft->publish"]["evaluators"] =
+            json!({"interview.complete:form":"ix-flow/interview.complete@1"});
     }
-    c.original.revision=r.revision;c.original.gate=r.gate.as_ref().map(|g|g.compare.clone());
-    (pin,c,r)
-}
-fn cols(line:&str)->Vec<&str>{line.trim_matches('|').split('|').map(str::trim).collect()}
-
-#[trace("FR-026-AC-1","FR-026-AC-2","FR-026-AC-3","FR-026-AC-4","FR-026-AC-5")]
-#[test]
-fn published_rows_select_exact_moves_and_require_every_declared_owner(){
-    for (spec,gate,count) in [(M71,false,44),(M72,true,26)]{
-        let table=contract(spec);
-        assert_eq!(table["common_contract"],selection::CONTRACT);assert_eq!(table["common_revision"],selection::COMMON);
-        let mut seen=BTreeSet::new();
-        let transitions=spec.split("## Transitions").nth(1).unwrap().split("## State diagram").next().unwrap();
-        for row in table["transitions"].as_array().unwrap(){
-            let id=row["id"].as_str().unwrap();
-            assert!(seen.insert(id));
-            let n=id.split("-B").nth(1).unwrap().parse::<u8>().unwrap();
-            let op=row["operation"].as_str().unwrap();
-            let line=transitions.lines().find(|s|s.contains(op)).unwrap();
-            let [from,to,operation,guard,_]=cols(line)[..] else{panic!("{id}")};
-            assert_eq!(op,operation);
-            let concordance=cols(spec.lines().find(|s|s.starts_with(&format!("| {id} |"))).unwrap());
-            assert_eq!((concordance[2],concordance[3],concordance[4]),(from,tail(&row["event"]),to));
-            let actor=row["actor"].as_str().unwrap();
-            let binding=if gate{Binding::gate(n)}else{Binding::run(n)}.unwrap();
-            assert_eq!((binding.guard,binding.actor),(guard,actor),"{id}");
-            let (pin,c,r)=fixture(n,gate,from,actor);
-            let apply=|cut:&Cut|{let ctx=context(&pin,cut,if gate&&matches!(n,13|16){DEADLINE}else{BEFORE});
-                if gate{gate::transition(&ctx,&r)}else{run::transition(&ctx,&r)}
+    let pin = parse_definition(d).unwrap();
+    let mut c = cut(request(input(n, gate)), &pin, role);
+    let original = cut(request(Command::Create), &pin, "run_owner");
+    let mut r = run::admit(&context(&pin, &original, BEFORE)).unwrap().run;
+    r.revision = 6;
+    r.state = if gate {
+        State::Advancing
+    } else {
+        serde_json::from_value(json!(from)).unwrap()
+    };
+    if r.state == State::Held {
+        r.hold = Some(("hold".into(), "actor".into(), "ready".into()))
+    }
+    if r.state == State::AwaitingInput {
+        r.obligation = Some("publish".into());
+        r.missing = vec!["form:name".into(), "form:title".into()]
+    }
+    r.items.insert(
+        "note".into(),
+        [("a".into(), item("a")), ("b".into(), item("b"))]
+            .into_iter()
+            .collect(),
+    );
+    if gate || matches!(n,14..=20|23|28|30..=44) {
+        let auto = if gate {
+            n == 8 || n == 26
+        } else {
+            matches!(n, 14 | 15 | 33)
+        };
+        let mut p = Reservation {
+            key: "advance".into(),
+            from: "draft".into(),
+            to: if auto { "revise" } else { "publish" }.into(),
+            predecessor: 3,
+            e505: "reserve".into(),
+            generation: 1,
+            observed: None,
+            supplemental: None,
+        };
+        if gate && matches!(n, 2..=7) {
+            p.supplemental = Some((
+                match n {
+                    2 | 3 => "item.system_seeded",
+                    4 | 5 => "items.linked",
+                    _ => "interview.answers_recorded",
+                }
+                .into(),
+                "supplement".into(),
+            ))
+        }
+        let state = if gate {
+            serde_json::from_value(json!(from)).unwrap()
+        } else {
+            match n {
+                14 | 15 | 33 => GateState::AutoAcknowledged,
+                16 | 18 | 32 | 34 | 36 => GateState::Acknowledged,
+                19 | 40 | 42 => GateState::Refused,
+                20 | 41 | 43 => GateState::Expired,
+                37..=39 | 44 => GateState::Proposed,
+                _ => GateState::Deferred,
+            }
+        };
+        if matches!((gate, n), (false, 15 | 16 | 33 | 34) | (true, 25 | 26)) {
+            p.observed = Some("result".into())
+        }
+        let g = Gate {
+            compare: Compare {
+                advance: p.key.clone(),
+                generation: 1,
+                revision: 2,
+            },
+            state,
+            original: p.clone(),
+            token: Some("app-ref".into()),
+            deferred: Some("deferral".into()),
+            presented: None,
+            outcome: matches!(
+                state,
+                GateState::Acknowledged
+                    | GateState::AutoAcknowledged
+                    | GateState::Refused
+                    | GateState::Expired
+            )
+            .then(|| "result".into()),
+            deadline: Some(DEADLINE.into()),
+            clock: c.clock.clone(),
+            registration: Some("armed".into()),
+            closed: None,
+            evaluated: None,
+            missing: needs.into_iter().collect(),
+        };
+        r.generation = 1;
+        r.pending = Some(p.clone());
+        r.gate = Some(g);
+        if gate && matches!(n, 17 | 19 | 21 | 23) {
+            r.state = State::Cancelled;
+            r.cancellation = Some("cancel".into())
+        }
+        if gate && matches!(n, 18 | 20 | 22 | 24) {
+            let other = Reservation {
+                to: "revise".into(),
+                generation: 2,
+                predecessor: 5,
+                e505: "another".into(),
+                ..p.clone()
             };
-            let m=apply(&c).unwrap_or_else(|e|panic!("{id}: {e:?}"));
-            assert_eq!(m.row,id);
-            let next=if gate{json!(m.run.gate().unwrap().state)}else{json!(m.run.state)};
-            assert_eq!(next,to,"{id}");
-            assert_eq!(m.run.revision,r.revision+u64::from(!gate&&!matches!(n,33|34)),"{id}");
-            if gate{assert_eq!(m.run.gate().unwrap().compare.revision,2+u64::from(n<25));assert_eq!(m.run.phase,r.phase)}
-            else if !matches!(n,15|16|33|34){assert_eq!(m.run.phase,r.phase)}
-            assert_eq!(m.effects.len(),row["permitted_effects"].as_array().unwrap().len());
-            assert_eq!(encode(&m.evidence).unwrap(),encode(&c.facts).unwrap());
-            let events=row["emitted_events"].as_array().unwrap();
-            assert_eq!(events.len(),usize::from(m.event.is_some()),"{id}");
-            if let Some(e)=m.event{
-                assert_eq!(e.payload["event_kind"],tail(&events[0]));
-                assert_eq!(e.payload["payload"]["occurred_at"],e.ts);assert_eq!(e.hash,e.expected_hash());
-                assert_eq!(e.payload["producer_identity"]["issued_id"],c.principal);
-                let schema=std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../spec/events/{}.md",tail(&events[0])))).unwrap();
-                let schema:Value=serde_json::from_str(schema.split("```json").nth(1).unwrap().split("```").next().unwrap()).unwrap();
-                let payload=e.payload["payload"].as_object().unwrap();
-                assert_eq!(payload.len(),schema["required"].as_array().unwrap().len(),"{id}");
-                for (key,value) in payload{
-                    assert!(match schema["properties"][key]["type"].as_str().unwrap(){"string"=>value.is_string(),"object"=>value.as_object().is_some_and(|v|!v.is_empty()),"array"=>value.is_array(),_=>false},"{id} {key}")
-                }
-            }
-            let clause=table["guards"].as_array().unwrap().iter().find(|e|e["clause"]==guard).unwrap();
-            let evidence=clause["evidence"].as_array().unwrap();
-            assert_eq!(binding.facts.len(),evidence.len());
-            for entry in evidence{
-                let fact=tail(&entry["fact"]);
-                for cause in ["missing","wrong_owner"]{
-                    let mut bad=c.clone();
-                    if cause=="missing"{bad.facts.remove(fact);}else{bad.facts.get_mut(fact).unwrap().authority="other".into()}
-                    let failure=apply(&bad).expect_err(id);
-                    assert_eq!(failure.code,ErrorCode::EvidenceUnknown,"{id}");
-                    assert_eq!(failure.details["gaps"],json!([{"clause":guard,"fact":fact,"authority":tail(&entry["authority"]),"cause":cause,"on_unknown":clause["on_unknown"]}]),"{id}");
-                }
-            }
-            let mut wrong=c;wrong.role="unrelated".into();assert!(apply(&wrong).is_err(),"{id}");
+            r.phase = other.to.clone();
+            r.committed = Some((other, "committed".into()));
         }
-        assert_eq!(seen.len(),count);
+        if matches!((gate, n), (false, 33 | 34) | (true, 25 | 26)) {
+            if gate {
+                r.phase = p.to.clone();
+                r.pending = None
+            }
+            r.committed = Some((p, "committed".into()))
+        }
+        if !gate && n == 30 {
+            r.gate = None;
+            c.custody = Some(Custody::NeverApplied("final".into()))
+        }
+    }
+    c.original.revision = r.revision;
+    c.original.gate = r.gate.as_ref().map(|g| g.compare.clone());
+    for (fact, id) in [
+        ("E285", "committed"),
+        ("E286", "deferral"),
+        ("E287", "result"),
+        ("E288", "result"),
+        ("E507", "result"),
+        ("E504", "cancel"),
+    ] {
+        c.facts.get_mut(fact).unwrap().reference = id.into();
+    }
+    (pin, c, r)
+}
+fn cols(line: &str) -> Vec<&str> {
+    line.trim_matches('|').split('|').map(str::trim).collect()
+}
+
+#[trace(
+    "FR-026-AC-1",
+    "FR-026-AC-2",
+    "FR-026-AC-3",
+    "FR-026-AC-4",
+    "FR-026-AC-5"
+)]
+#[test]
+fn published_rows_select_exact_moves_and_require_every_declared_owner() {
+    for (spec, gate, count) in [(M71, false, 44), (M72, true, 26)] {
+        let table = contract(spec);
+        assert_eq!(table["common_contract"], selection::CONTRACT);
+        assert_eq!(table["common_revision"], selection::COMMON);
+        let mut seen = BTreeSet::new();
+        let transitions = spec
+            .split("## Transitions")
+            .nth(1)
+            .unwrap()
+            .split("## State diagram")
+            .next()
+            .unwrap();
+        for row in table["transitions"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            assert!(seen.insert(id));
+            let n = id.split("-B").nth(1).unwrap().parse::<u8>().unwrap();
+            let op = row["operation"].as_str().unwrap();
+            let line = transitions.lines().find(|s| s.contains(op)).unwrap();
+            let [from, to, operation, guard, _] = cols(line)[..] else {
+                panic!("{id}")
+            };
+            assert_eq!(op, operation);
+            let concordance = cols(
+                spec.lines()
+                    .find(|s| s.starts_with(&format!("| {id} |")))
+                    .unwrap(),
+            );
+            assert_eq!(
+                (concordance[2], concordance[3], concordance[4]),
+                (from, tail(&row["event"]), to)
+            );
+            let actor = row["actor"].as_str().unwrap();
+            let binding = if gate {
+                Binding::gate(n)
+            } else {
+                Binding::run(n)
+            }
+            .unwrap();
+            assert_eq!((binding.guard, binding.actor), (guard, actor), "{id}");
+            let (pin, c, r) = fixture(n, gate, from, actor);
+            let apply = |cut: &Cut| {
+                let ctx = context(
+                    &pin,
+                    cut,
+                    if gate && matches!(n, 13 | 16) {
+                        DEADLINE
+                    } else {
+                        BEFORE
+                    },
+                );
+                if gate {
+                    gate::transition(&ctx, &r)
+                } else {
+                    run::transition(&ctx, &r)
+                }
+            };
+            let m = apply(&c).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            assert_eq!(m.row, id);
+            let next = if gate {
+                json!(m.run.gate().unwrap().state)
+            } else {
+                json!(m.run.state)
+            };
+            assert_eq!(next, to, "{id}");
+            assert_eq!(
+                m.run.revision,
+                r.revision + u64::from(!gate && !matches!(n, 33 | 34)),
+                "{id}"
+            );
+            if gate {
+                assert_eq!(
+                    m.run.gate().unwrap().compare.revision,
+                    2 + u64::from(n < 25)
+                );
+                assert_eq!(m.run.phase, r.phase)
+            } else if !matches!(n, 15 | 16 | 33 | 34) {
+                assert_eq!(m.run.phase, r.phase)
+            }
+            assert_eq!(
+                m.effects.len(),
+                row["permitted_effects"].as_array().unwrap().len()
+            );
+            let events = row["emitted_events"].as_array().unwrap();
+            assert_eq!(events.len(), usize::from(m.event.is_some()), "{id}");
+            if let Some(e) = m.event {
+                assert_eq!(e.payload["event_kind"], tail(&events[0]));
+                assert_eq!(e.payload["payload"]["occurred_at"], e.ts);
+                assert_eq!(e.hash, e.expected_hash());
+                assert_eq!(e.payload["producer_identity"]["issued_id"], c.principal);
+                let schema = std::fs::read_to_string(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join(format!("../spec/events/{}.md", tail(&events[0]))),
+                )
+                .unwrap();
+                let schema: Value = serde_json::from_str(
+                    schema
+                        .split("```json")
+                        .nth(1)
+                        .unwrap()
+                        .split("```")
+                        .next()
+                        .unwrap(),
+                )
+                .unwrap();
+                let payload = e.payload["payload"].as_object().unwrap();
+                assert_eq!(
+                    payload.len(),
+                    schema["required"].as_array().unwrap().len(),
+                    "{id}"
+                );
+                for (key, value) in payload {
+                    assert!(
+                        match schema["properties"][key]["type"].as_str().unwrap() {
+                            "string" => value.is_string(),
+                            "object" => value.as_object().is_some_and(|v| !v.is_empty()),
+                            "array" => value.is_array(),
+                            _ => false,
+                        },
+                        "{id} {key}"
+                    )
+                }
+            }
+            let clause = table["guards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["clause"] == guard)
+                .unwrap();
+            let evidence = clause["evidence"].as_array().unwrap();
+            assert_eq!(binding.facts.len(), evidence.len());
+            assert_eq!(m.evidence.len(), evidence.len());
+            for entry in evidence {
+                let fact = tail(&entry["fact"]);
+                assert_eq!(m.evidence[fact].reference, c.facts[fact].reference);
+                if fact.starts_with('E') {
+                    let mut unrelated = c.clone();
+                    unrelated.facts.get_mut(fact).unwrap().reference = "different".into();
+                    assert_eq!(
+                        apply(&unrelated).unwrap_err().code,
+                        ErrorCode::EvidenceUnknown
+                    );
+                }
+                for cause in ["missing", "wrong_owner"] {
+                    let mut bad = c.clone();
+                    if cause == "missing" {
+                        bad.facts.remove(fact);
+                    } else {
+                        bad.facts.get_mut(fact).unwrap().authority = "other".into()
+                    }
+                    let failure = apply(&bad).expect_err(id);
+                    assert_eq!(failure.code, ErrorCode::EvidenceUnknown, "{id}");
+                    assert_eq!(
+                        failure.details["gaps"],
+                        json!([{"clause":guard,"fact":fact,"authority":tail(&entry["authority"]),"cause":cause,"on_unknown":clause["on_unknown"]}]),
+                        "{id}"
+                    );
+                }
+            }
+            let mut wrong = c;
+            wrong.role = "unrelated".into();
+            assert!(apply(&wrong).is_err(), "{id}");
+        }
+        assert_eq!(seen.len(), count);
     }
 }
 
 #[trace("FR-026-AC-1")]
 #[test]
-fn selection_reports_all_competitors_and_unknown_precedes_a_positive(){
-    let pin=parse_definition(definition()).unwrap();
-    let mut c=cut(request(Command::Advance{to:"publish".into()}),&pin,"run_owner");
-    let a=Binding::run(10).unwrap();let b=Binding::run(15).unwrap();
-    let applicable=[(a,true),(b,true)];
-    let classify=|cut:&Cut|selection::select(cut,&applicable,Eligibility::Open(None)).unwrap_err();
-    assert_eq!(classify(&c).details["divergence"],json!(["M71-B10","M71-B15"]));
-    assert_eq!(selection::select(&c,&[(a,false)],Eligibility::Open(None)).unwrap_err().details["selection"],"blocked");
-    let wait=Wait{event:"event".into(),owner:"owner".into(),case:"case".into(),generation:1};
-    for (eligibility,name) in [(Eligibility::Terminal,"terminal"),(Eligibility::Open(Some(&wait)),"waiting"),(Eligibility::Open(None),"no_applicable_transition")]{
-        assert_eq!(selection::select(&c,&[],eligibility).unwrap_err().details["selection"],name)
+fn selection_reports_all_competitors_and_unknown_precedes_a_positive() {
+    let pin = parse_definition(definition()).unwrap();
+    let mut c = cut(
+        request(Command::Advance {
+            to: "publish".into(),
+        }),
+        &pin,
+        "run_owner",
+    );
+    let a = Binding::run(10).unwrap();
+    let b = Binding::run(15).unwrap();
+    let applicable = [(a, true), (b, true)];
+    let classify =
+        |cut: &Cut| selection::select(cut, &applicable, Eligibility::Open(None)).unwrap_err();
+    assert_eq!(
+        classify(&c).details["divergence"],
+        json!(["M71-B10", "M71-B15"])
+    );
+    assert_eq!(
+        selection::select(&c, &[(a, false)], Eligibility::Open(None))
+            .unwrap_err()
+            .details["selection"],
+        "blocked"
+    );
+    let wait = Wait {
+        event: "event".into(),
+        owner: "owner".into(),
+        case: "case".into(),
+        generation: 1,
+    };
+    for (eligibility, name) in [
+        (Eligibility::Terminal, "terminal"),
+        (Eligibility::Open(Some(&wait)), "waiting"),
+        (Eligibility::Open(None), "no_applicable_transition"),
+    ] {
+        assert_eq!(
+            selection::select(&c, &[], eligibility).unwrap_err().details["selection"],
+            name
+        )
     }
-    assert_eq!(selection::select(&c,&[],Eligibility::Unknown).unwrap_err().code,ErrorCode::EvidenceUnknown);
-    c.facts.remove("M72-GateBinding");assert_eq!(classify(&c).details["gaps"][0]["fact"],"M72-GateBinding");
-    c.contracts.remove("M71");assert_eq!(classify(&c).details["fact"],selection::CONTRACT);
-    c.contracts.insert("M71".into(),(selection::CONTRACT.into(),"main".into()));assert_eq!(classify(&c).details["fact"],selection::CONTRACT);
+    assert_eq!(
+        selection::select(&c, &[], Eligibility::Unknown)
+            .unwrap_err()
+            .code,
+        ErrorCode::EvidenceUnknown
+    );
+    c.facts.remove("M72-GateBinding");
+    assert_eq!(classify(&c).details["gaps"][0]["fact"], "M72-GateBinding");
+    c.contracts.remove("M71");
+    assert_eq!(classify(&c).details["fact"], selection::CONTRACT);
+    c.contracts
+        .insert("M71".into(), (selection::CONTRACT.into(), "main".into()));
+    assert_eq!(classify(&c).details["fact"], selection::CONTRACT);
 }
 
-#[derive(Clone,Default)]
-pub(crate) struct Lab(Arc<Mutex<BTreeMap<String,(Cut,String)>>>);
-struct Guard<'a>{map:MutexGuard<'a,BTreeMap<String,(Cut,String)>>,key:String}
-impl Fence for Guard<'_>{
-    fn cut(&self)->&Cut{&self.map[&self.key].0}
-    fn now(&self)->Result<String>{Ok(self.map[&self.key].1.clone())}
+#[derive(Clone, Default)]
+pub(crate) struct Lab(Arc<Mutex<BTreeMap<String, (Cut, String)>>>);
+struct Guard<'a> {
+    map: MutexGuard<'a, BTreeMap<String, (Cut, String)>>,
+    key: String,
 }
-impl Authority for Lab{
-    fn acquire(&self,run:&str,key:&str)->Result<Box<dyn Fence+'_>>{
-        let map=self.0.lock().unwrap();
-        if map.get(key).is_none_or(|(c,_)|c.original.run!=run){return Err(unknown("fence"))}
-        Ok(Box::new(Guard{map,key:key.into()}))
+impl Fence for Guard<'_> {
+    fn cut(&self) -> &Cut {
+        &self.map[&self.key].0
+    }
+    fn now(&self) -> Result<String> {
+        Ok(self.map[&self.key].1.clone())
+    }
+}
+impl Authority for Lab {
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+        let map = self.0.lock().unwrap();
+        if map.get(key).is_none_or(|(c, _)| c.original.run != run) {
+            return Err(unknown("fence"));
+        }
+        Ok(Box::new(Guard {
+            map,
+            key: key.into(),
+        }))
     }
 }
 impl Lab {
-    fn register(&self,c:Cut,now:&str){self.0.lock().unwrap().insert(c.original.key.clone(),(c,now.into()));}
-}
-struct Scenario{
-    dir:tempfile::TempDir,
-    lab:Lab,
-    pin:Pinned,
-    sequence:u32,
-    revision:u64,
-    compare:Option<Compare>,
-}
-impl Scenario{
-    fn new()->Self{
-        Self{dir:tempfile::tempdir().unwrap(),lab:Lab::default(),pin:parse_definition(definition()).unwrap(),sequence:0,revision:0,compare:None}
-    }
-    fn store(&self)->Store{Store::new(self.dir.path().to_owned())}
-    fn offer(&mut self,cmd:Command,role:&str)->Cut{
-        self.sequence+=1;
-        let mut q=request(cmd);
-        q.key=format!("request/{}",self.sequence);
-        q.revision=self.revision;q.gate=self.compare.clone();
-        cut(q,&self.pin,role)
-    }
-    fn record(&mut self,response:&ledger::Reply){
-        self.revision=response.instance.0["stateVersion"].as_u64().unwrap();
-        self.compare=serde_json::from_value(response.instance.0["gate"].clone()).unwrap();
-    }
-    fn step(&mut self,cmd:Command,role:&str)->ledger::Reply{
-        let c=self.offer(cmd,role);
-        let q=c.original.clone();
-        self.lab.register(c,if q.command==Command::Due{DEADLINE}else{BEFORE});
-        let result=execute(&self.store(),&self.lab,&q,(q.command==Command::Create).then_some(&self.pin)).unwrap_or_else(|e|panic!("{q:?} {e:?}"));
-        self.record(&result);result
-    }
-    fn start(&mut self){
-        let creation=self.step(Command::Create,"run_owner");
-        assert_eq!(creation.events[0].payload["event_kind"],"E284");
-        self.step(Command::Activate,"run_owner");
-    }
-    fn defer(&mut self)->String{
-        self.start();
-        self.step(Command::Advance{to:"publish".into()},"run_owner");
-        self.step(Command::Propose,"workflow_reader");
-        self.step(Command::Evaluate,"workflow_reader");
-        let reply=self.step(Command::Decide,"gate_owner");
-        assert!(reply.deferred);
-        reply.instance.0["openGates"][0]["token"].as_str().unwrap().to_owned()
+    fn register(&self, c: Cut, now: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(c.original.key.clone(), (c, now.into()));
     }
 }
-
-#[trace("FR-026-AC-2","FR-026-AC-3","FR-026-AC-6")]
-#[test]
-fn one_durable_reservation_through_lost_reply_and_failed_directory_sync(){
-    let mut s=Scenario::new();s.start();
-    let c=s.offer(Command::Advance{to:"revise".into()},"run_owner");
-    let q=c.original.clone();
-    s.lab.register(c,BEFORE);
-    let calls=std::cell::Cell::new(0);
-    let sync=|_:&Path|{
-        calls.set(calls.get()+1);
-        if calls.get()==1 {Ok(())}else{Err(std::io::Error::other("directory unavailable"))}
-    };
-    let attempt=||ledger::transact(&s.store(),&s.lab,&q,None,&sync);
-    assert!(attempt().is_err());
-    let path=s.dir.path().join("governed.json");
-    let visible=std::fs::read_to_string(&path).unwrap();
-    assert_eq!(visible.matches("\"event_kind\":\"E505\"").count(),1);
-    assert!(attempt().is_err());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(),visible);
-    let original=execute(&s.store(),&s.lab,&q,None).unwrap();
-    assert!(original.events.is_empty());assert_eq!(original.instance.0["replay"],true);
-    s.record(&original);
-    s.step(Command::Propose,"workflow_reader");
-    s.step(Command::Evaluate,"workflow_reader");
-    let decision=s.step(Command::Decide,"gate_owner");
-    assert_eq!(decision.events[0].payload["event_kind"],"E288");
-    assert_eq!(decision.instance.0["phase"],"draft");
-    s.step(Command::Recover,"run_owner");
-    let result=s.step(Command::Commit,"run_owner");
-    assert_eq!(result.events[0].payload["event_kind"],"E285");
-    assert_eq!(result.instance.0["phase"],"revise");
-    let before=std::fs::read(&path).unwrap();
-    assert!(s.step(Command::Account,"workflow_reader").events.is_empty());
-    assert_eq!(before,std::fs::read(&path).unwrap());
-    let mut truncated:Value=serde_json::from_slice(&before).unwrap();
-    truncated["records"].as_array_mut().unwrap().pop();
-    std::fs::write(&path,truncated.to_string()).unwrap();
-    assert_eq!(execute(&s.store(),&s.lab,&q,None).unwrap_err().code,ErrorCode::EvidenceUnknown);
+struct Scenario {
+    dir: tempfile::TempDir,
+    lab: Lab,
+    pin: Pinned,
+    sequence: u32,
+    revision: u64,
+    compare: Option<Compare>,
+    records: BTreeMap<String, String>,
 }
-
-#[trace("FR-026-AC-3","FR-026-AC-4","FR-026-AC-5","FR-026-AC-6")]
-#[test]
-fn original_outcomes_survive_held_and_unobserved_deferrals(){
-    for held in [false,true]{
-        for expiry in [false,true]{
-            let mut s=Scenario::new();let token=s.defer();
-            if held{
-                s.step(Command::Observe,"gate_reader");
-                s.step(Command::Hold{cause:"pause".into(),condition:"ready".into()},"invoking_controller");
+impl Scenario {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            lab: Lab::default(),
+            pin: parse_definition(definition()).unwrap(),
+            sequence: 0,
+            revision: 0,
+            compare: None,
+            records: BTreeMap::new(),
+        }
+    }
+    fn store(&self) -> Store {
+        Store::new(self.dir.path().to_owned())
+    }
+    fn offer(&mut self, cmd: Command, role: &str) -> Cut {
+        self.sequence += 1;
+        let mut q = request(cmd);
+        q.key = format!("request/{}", self.sequence);
+        q.revision = self.revision;
+        q.gate = self.compare.clone();
+        let mut c = cut(q, &self.pin, role);
+        for (name, id) in &self.records {
+            if let Some(fact) = c.facts.get_mut(name) {
+                fact.reference = id.clone()
             }
-            let hold=format!("request/{}",s.sequence);
-            s.step(Command::Arm,"deadline_owner");
-            let decision=if expiry{s.step(Command::Due,"deadline_owner")}else{s.step(Command::Refuse{token,reason:"incomplete".into()},"permitted_human")};
-            assert_eq!(decision.instance.0["lifecycle"],if held{"Held"}else{"Advancing"});
-            s.step(Command::Close,"deadline_owner");
-            if held{s.step(Command::Resume{hold},"invoking_controller");}
-            let recovered=s.step(Command::Recover,"run_owner");
-            assert_eq!(recovered.instance.0["phase"],"draft");
-            assert_eq!(recovered.instance.0["lifecycle"],"Active");
+        }
+        c
+    }
+    fn record(&mut self, response: &ledger::Reply) {
+        for event in &response.events {
+            self.records.insert(
+                event.payload["event_kind"].as_str().unwrap().into(),
+                event.id.clone(),
+            );
+        }
+        self.revision = response.instance.0["stateVersion"].as_u64().unwrap();
+        self.compare = serde_json::from_value(response.instance.0["gate"].clone()).unwrap();
+    }
+    fn step(&mut self, cmd: Command, role: &str) -> ledger::Reply {
+        let c = self.offer(cmd, role);
+        let q = c.original.clone();
+        self.lab.register(
+            c,
+            if q.command == Command::Due {
+                DEADLINE
+            } else {
+                BEFORE
+            },
+        );
+        let result = execute(
+            &self.store(),
+            &self.lab,
+            &q,
+            (q.command == Command::Create).then_some(&self.pin),
+        )
+        .unwrap_or_else(|e| panic!("{q:?} {e:?}"));
+        self.record(&result);
+        result
+    }
+    fn start(&mut self) {
+        let creation = self.step(Command::Create, "run_owner");
+        assert_eq!(creation.events[0].payload["event_kind"], "E284");
+        self.step(Command::Activate, "run_owner");
+    }
+    fn defer(&mut self) -> String {
+        self.start();
+        self.step(
+            Command::Advance {
+                to: "publish".into(),
+            },
+            "run_owner",
+        );
+        self.step(Command::Propose, "workflow_reader");
+        self.step(Command::Evaluate, "workflow_reader");
+        let reply = self.step(Command::Decide, "gate_owner");
+        assert!(reply.deferred);
+        reply.instance.0["openGates"][0]["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+#[trace("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-6")]
+#[test]
+fn one_durable_reservation_through_lost_reply_and_failed_directory_sync() {
+    let mut s = Scenario::new();
+    s.start();
+    let c = s.offer(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    let q = c.original.clone();
+    s.lab.register(c, BEFORE);
+    let calls = std::cell::Cell::new(0);
+    let sync = |_: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("directory unavailable"))
+        }
+    };
+    let attempt = || ledger::transact(&s.store(), &s.lab, &q, None, &sync);
+    assert!(attempt().is_err());
+    let path = s.dir.path().join("governed.json");
+    let visible = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(visible.matches("\"event_kind\":\"E505\"").count(), 1);
+    assert!(attempt().is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), visible);
+    let original = execute(&s.store(), &s.lab, &q, None).unwrap();
+    assert!(original.events.is_empty());
+    assert_eq!(original.instance.0["replay"], true);
+    s.record(&original);
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let decision = s.step(Command::Decide, "gate_owner");
+    assert_eq!(decision.events[0].payload["event_kind"], "E288");
+    assert_eq!(decision.instance.0["phase"], "draft");
+    s.step(Command::Recover, "run_owner");
+    let result = s.step(Command::Commit, "run_owner");
+    assert_eq!(result.events[0].payload["event_kind"], "E285");
+    assert_eq!(result.instance.0["phase"], "revise");
+    let before = std::fs::read(&path).unwrap();
+    assert!(s
+        .step(Command::Account, "workflow_reader")
+        .events
+        .is_empty());
+    assert_eq!(before, std::fs::read(&path).unwrap());
+    let mut truncated: Value = serde_json::from_slice(&before).unwrap();
+    truncated["records"].as_array_mut().unwrap().pop();
+    std::fs::write(&path, truncated.to_string()).unwrap();
+    assert_eq!(
+        execute(&s.store(), &s.lab, &q, None).unwrap_err().code,
+        ErrorCode::EvidenceUnknown
+    );
+}
+
+#[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-5", "FR-026-AC-6")]
+#[test]
+fn original_outcomes_survive_held_and_unobserved_deferrals() {
+    for held in [false, true] {
+        for expiry in [false, true] {
+            let mut s = Scenario::new();
+            let token = s.defer();
+            if held {
+                s.step(Command::Observe, "gate_reader");
+                s.step(
+                    Command::Hold {
+                        cause: "pause".into(),
+                        condition: "ready".into(),
+                    },
+                    "invoking_controller",
+                );
+            }
+            let hold = format!("request/{}", s.sequence);
+            s.step(Command::Arm, "deadline_owner");
+            let decision = if expiry {
+                s.step(Command::Due, "deadline_owner")
+            } else {
+                s.step(
+                    Command::Refuse {
+                        token,
+                        reason: "incomplete".into(),
+                    },
+                    "permitted_human",
+                )
+            };
+            assert_eq!(
+                decision.instance.0["lifecycle"],
+                if held { "Held" } else { "Advancing" }
+            );
+            s.step(Command::Close, "deadline_owner");
+            if held {
+                s.step(Command::Resume { hold }, "invoking_controller");
+            }
+            let recovered = s.step(Command::Recover, "run_owner");
+            assert_eq!(recovered.instance.0["phase"], "draft");
+            assert_eq!(recovered.instance.0["lifecycle"], "Active");
             assert!(recovered.events.is_empty());
-            let new=s.step(Command::Advance{to:"publish".into()},"run_owner");
-            assert_eq!(new.instance.0["gate"]["generation"],2);
+            let new = s.step(
+                Command::Advance {
+                    to: "publish".into(),
+                },
+                "run_owner",
+            );
+            assert_eq!(new.instance.0["gate"]["generation"], 2);
         }
     }
 }
 
-#[trace("FR-026-AC-3","FR-026-AC-5","FR-026-AC-6","FR-026-AC-7")]
+#[trace("FR-026-AC-3", "FR-026-AC-5", "FR-026-AC-6", "FR-026-AC-7")]
 #[test]
-fn cancellation_fences_a_still_deferred_generation_and_refusals_replay(){
-    let mut s=Scenario::new();
-    let token=s.defer();
-    s.step(Command::Observe,"gate_reader");
-    let cancel=Command::Cancel{reason:"owner withdrew".into()};
-    let mut bad=s.offer(cancel.clone(),"invoking_controller");
-    bad.capability=Some(Capability::Disabled("disabled/1".into()));
-    let q=bad.original.clone();s.lab.register(bad.clone(),BEFORE);
-    let first=execute(&s.store(),&s.lab,&q,None).unwrap_err();
-    assert_eq!(first.code,ErrorCode::WorkflowControlUnsupported);
-    assert_eq!(first.details.len(),6);
-    bad.capability=Some(Capability::Enabled{implementation:IMPLEMENTATION.into(),approval:"enabled".into()});
-    s.lab.register(bad,BEFORE);
-    assert_eq!(execute(&s.store(),&s.lab,&q,None).unwrap_err().details,first.details);
-    let stale=s.offer(Command::Approve{token:token.clone()},"permitted_human");
-    let cancelled=s.step(cancel,"invoking_controller");
-    assert_eq!(cancelled.events[0].payload["event_kind"],"E504");
-    let current=s.offer(Command::Approve{token},"permitted_human");
-    for c in [stale,current]{
-        s.lab.register(c.clone(),BEFORE);
-        assert!(execute(&s.store(),&s.lab,&c.original,None).is_err());
+fn cancellation_fences_a_still_deferred_generation_and_refusals_replay() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    s.step(Command::Observe, "gate_reader");
+    let cancel = Command::Cancel {
+        reason: "owner withdrew".into(),
+    };
+    let mut bad = s.offer(cancel.clone(), "invoking_controller");
+    bad.capability = Some(Capability::Disabled("disabled/1".into()));
+    let q = bad.original.clone();
+    s.lab.register(bad.clone(), BEFORE);
+    let first = execute(&s.store(), &s.lab, &q, None).unwrap_err();
+    assert_eq!(first.code, ErrorCode::WorkflowControlUnsupported);
+    assert_eq!(first.details.len(), 6);
+    bad.capability = Some(Capability::Enabled {
+        implementation: IMPLEMENTATION.into(),
+        approval: "enabled".into(),
+    });
+    s.lab.register(bad, BEFORE);
+    assert_eq!(
+        execute(&s.store(), &s.lab, &q, None).unwrap_err().details,
+        first.details
+    );
+    let stale = s.offer(
+        Command::Approve {
+            token: token.clone(),
+        },
+        "permitted_human",
+    );
+    let cancelled = s.step(cancel, "invoking_controller");
+    assert_eq!(cancelled.events[0].payload["event_kind"], "E504");
+    let current = s.offer(Command::Approve { token }, "permitted_human");
+    for c in [stale, current] {
+        s.lab.register(c.clone(), BEFORE);
+        assert!(execute(&s.store(), &s.lab, &c.original, None).is_err());
     }
-    let accounted=s.step(Command::Account,"workflow_reader");
-    assert_eq!(accounted.instance.0["gateState"],"Superseded");
+    let accounted = s.step(Command::Account, "workflow_reader");
+    assert_eq!(accounted.instance.0["gateState"], "Superseded");
     assert!(accounted.events.is_empty());
 }
 
-#[trace("FR-026-AC-3","FR-026-AC-4","FR-026-AC-6","FR-026-AC-7")]
+#[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6", "FR-026-AC-7")]
 #[test]
-fn decision_authority_and_clock_are_sampled_under_the_final_fence(){
-    let mut s=Scenario::new();let token=s.defer();
-    let key=format!("request/{}",s.sequence);
-    let (mut disclosure,_)=s.lab.0.lock().unwrap()[&key].clone();
-    disclosure.read_token=false;
-    s.lab.register(disclosure.clone(),BEFORE);
-    assert!(execute(&s.store(),&s.lab,&disclosure.original,None).is_err());
-    s.step(Command::Observe,"gate_reader");
-    let c=s.offer(Command::Approve{token},"permitted_human");
-    let q=&c.original;
-    assert!(execute(&s.store(),&s.lab,q,None).is_err());
-    for change in 0..4{
-        let mut bad=c.clone();
-        match change{
-            0=>bad.actor=ActorKind::Agent,
-            1=>bad.human=None,
-            2=>bad.current_assignment=Some(Assignment{role:("role".into(),"1".into()),task:("task".into(),"1".into()),case:("task".into(),"case".into(),"1".into()),assignment:("assignment".into(),2)}),
-            _=>(),
+fn decision_authority_and_clock_are_sampled_under_the_final_fence() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let key = format!("request/{}", s.sequence);
+    let (mut disclosure, _) = s.lab.0.lock().unwrap()[&key].clone();
+    disclosure.read_token = false;
+    s.lab.register(disclosure.clone(), BEFORE);
+    assert!(execute(&s.store(), &s.lab, &disclosure.original, None).is_err());
+    s.step(Command::Observe, "gate_reader");
+    let c = s.offer(Command::Approve { token }, "permitted_human");
+    let q = &c.original;
+    assert!(execute(&s.store(), &s.lab, q, None).is_err());
+    for change in 0..4 {
+        let mut bad = c.clone();
+        match change {
+            0 => bad.actor = ActorKind::Agent,
+            1 => bad.human = None,
+            2 => {
+                bad.current_assignment = Some(Assignment {
+                    role: ("role".into(), "1".into()),
+                    task: ("task".into(), "1".into()),
+                    case: ("task".into(), "case".into(), "1".into()),
+                    assignment: ("assignment".into(), 2),
+                })
+            }
+            _ => (),
         }
-        s.lab.register(bad,if change==3{DEADLINE}else{BEFORE});
-        assert!(execute(&s.store(),&s.lab,q,None).is_err());
+        s.lab
+            .register(bad, if change == 3 { DEADLINE } else { BEFORE });
+        assert!(execute(&s.store(), &s.lab, q, None).is_err());
     }
-    s.lab.register(c.clone(),BEFORE);
-    let locked=s.lab.acquire("demo",&q.key).unwrap();
-    assert!(s.lab.0.try_lock().is_err());drop(locked);
-    let decision=execute(&s.store(),&s.lab,q,None).unwrap();
-    assert_eq!(decision.events[0].payload["event_kind"],"E287");
+    s.lab.register(c.clone(), BEFORE);
+    let locked = s.lab.acquire("demo", &q.key).unwrap();
+    assert!(s.lab.0.try_lock().is_err());
+    drop(locked);
+    let decision = execute(&s.store(), &s.lab, q, None).unwrap();
+    assert_eq!(decision.events[0].payload["event_kind"], "E287");
     s.record(&decision);
-    assert!(execute(&s.store(),&s.lab,q,None).unwrap().events.is_empty());
-    s.step(Command::Observe,"gate_reader");
-    let phase=s.step(Command::Commit,"run_owner");
-    assert_eq!(phase.instance.0["lifecycle"],"Completed");
-    assert_eq!(phase.events[0].payload["event_kind"],"E285");
+    assert!(execute(&s.store(), &s.lab, q, None)
+        .unwrap()
+        .events
+        .is_empty());
+    s.step(Command::Observe, "gate_reader");
+    let phase = s.step(Command::Commit, "run_owner");
+    assert_eq!(phase.instance.0["lifecycle"], "Completed");
+    assert_eq!(phase.events[0].payload["event_kind"], "E285");
 }
 
-fn skill(root:&Path,data:&Value){
-    let dir=root.join("skill/workflows/review");
+fn skill(root: &Path, data: &Value) {
+    let dir = root.join("skill/workflows/review");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(root.join("skill/SKILL.md"),"---\nmetadata:\n  ix-flow-workflows: ./workflows\n---\n").unwrap();
-    std::fs::write(dir.join("def.yaml"),data.to_string()).unwrap();
+    std::fs::write(
+        root.join("skill/SKILL.md"),
+        "---\nmetadata:\n  ix-flow-workflows: ./workflows\n---\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("def.yaml"), data.to_string()).unwrap();
 }
 
-#[trace("FR-026-AC-2","FR-026-AC-3","FR-026-AC-6","FR-026-AC-7","FR-026-AC-8")]
+#[trace(
+    "FR-026-AC-2",
+    "FR-026-AC-3",
+    "FR-026-AC-6",
+    "FR-026-AC-7",
+    "FR-026-AC-8"
+)]
 #[test]
-fn native_commands_use_the_joint_compare_and_never_infer_presentation_or_actor(){
-    let mut s=Scenario::new();
-    skill(s.dir.path(),&definition());
-    let command=|s:&Scenario,q:&Request,line:&[&str],enrolled:bool|{
-        let mut argv:Vec<std::ffi::OsString>=line.iter().map(Into::into).collect();
-        argv.extend(["--json","--state-dir",".","--request-key",&q.key,"--expected-revision",&q.revision.to_string()].into_iter().map(std::ffi::OsString::from));
-        if let Some(g)=&q.gate{argv.push("--gate-compare".into());argv.push(serde_json::to_string(g).unwrap().into())}
-        let mut out=Vec::new();let mut err=Vec::new();
-        let code=crate::cli::run_with_authority(argv,s.dir.path().to_owned(),None,&mut out,&mut err,enrolled.then(||Box::new(s.lab.clone()) as Box<dyn Authority>));
-        let value:Value=serde_json::from_slice(&out).unwrap_or_else(|_|panic!("code={code} {:?}",String::from_utf8_lossy(&err)));
-        assert_eq!(code==0,value["ok"]==true||value["state"]=="gate_deferred","{value}");
+fn native_commands_use_the_joint_compare_and_never_infer_presentation_or_actor() {
+    let mut s = Scenario::new();
+    skill(s.dir.path(), &definition());
+    let command = |s: &Scenario, q: &Request, line: &[&str], enrolled: bool| {
+        let mut argv: Vec<std::ffi::OsString> = line.iter().map(Into::into).collect();
+        argv.extend(
+            [
+                "--json",
+                "--state-dir",
+                ".",
+                "--request-key",
+                &q.key,
+                "--expected-revision",
+                &q.revision.to_string(),
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+        );
+        if let Some(g) = &q.gate {
+            argv.push("--gate-compare".into());
+            argv.push(serde_json::to_string(g).unwrap().into())
+        }
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = crate::cli::run_with_authority(
+            argv,
+            s.dir.path().to_owned(),
+            None,
+            &mut out,
+            &mut err,
+            enrolled.then(|| Box::new(s.lab.clone()) as Box<dyn Authority>),
+        );
+        let value: Value = serde_json::from_slice(&out)
+            .unwrap_or_else(|_| panic!("code={code} {:?}", String::from_utf8_lossy(&err)));
+        assert_eq!(
+            code == 0,
+            value["ok"] == true || value["state"] == "gate_deferred",
+            "{value}"
+        );
         value
     };
-    let admission=s.offer(Command::Create,"run_owner");
-    let q=admission.original.clone();s.lab.register(admission,BEFORE);
-    let line=["run","--path","skill","--id","demo"];
-    assert_eq!(command(&s,&q,&line,false)["error"]["code"],"workflow_evidence_unknown");
+    let admission = s.offer(Command::Create, "run_owner");
+    let q = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let line = ["run", "--path", "skill", "--id", "demo"];
+    assert_eq!(
+        command(&s, &q, &line, false)["error"]["code"],
+        "workflow_evidence_unknown"
+    );
     assert!(!s.dir.path().join("governed.json").exists());
-    let admitted=command(&s,&q,&line,true);
-    assert_eq!(admitted["events"][0]["payload"]["event_kind"],"E284","{admitted}");
-    let shadow=crate::instance::Instance(json!({"id":"demo","stateVersion":0}));
+    let admitted = command(&s, &q, &line, true);
+    assert_eq!(
+        admitted["events"][0]["payload"]["event_kind"], "E284",
+        "{admitted}"
+    );
+    let shadow = crate::instance::Instance(json!({"id":"demo","stateVersion":0}));
     assert!(s.store().create(&shadow).is_err());
-    assert!(s.store().append_and_save(Some(&json!("demo")),&[],shadow,Some(&json!(0))).is_err());
-    s.step(Command::Activate,"run_owner");
-    let advance=s.offer(Command::Advance{to:"publish".into()},"run_owner");s.lab.register(advance.clone(),BEFORE);
-    let reserved=command(&s,&advance.original,&["advance","demo","publish"],true);
-    assert_eq!(reserved["data"]["binding"],"M71-B10","{reserved}");
-    s.revision=reserved["data"]["stateVersion"].as_u64().unwrap();
-    s.compare=serde_json::from_value(reserved["data"]["gate"].clone()).unwrap();
-    s.step(Command::Propose,"workflow_reader");s.step(Command::Evaluate,"workflow_reader");
-    let deferred=s.step(Command::Decide,"gate_owner");
-    let token=deferred.instance.0["openGates"][0]["token"].as_str().unwrap();
-    s.step(Command::Observe,"gate_reader");
-    let mut c=s.offer(Command::Approve{token:token.into()},"permitted_human");let q=c.original.clone();
-    c.actor=ActorKind::Agent;s.lab.register(c.clone(),BEFORE);
-    let args=["ack","demo",token,"--reviewer","person"];
-    assert_eq!(command(&s,&q,&args,true)["error"]["code"],"gate_token_invalid");
-    c.actor=ActorKind::Human;s.lab.register(c,BEFORE);
-    let approved=command(&s,&q,&args,true);
-    assert_eq!(approved["events"][0]["payload"]["event_kind"],"E287");
-    assert_eq!(approved["data"]["phase"],"draft");
-    assert_eq!(approved["data"]["gateState"],"Acknowledged");
-    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().contains("\"event_kind\":\"E506\""));
+    assert!(s
+        .store()
+        .append_and_save(Some(&json!("demo")), &[], shadow, Some(&json!(0)))
+        .is_err());
+    s.step(Command::Activate, "run_owner");
+    let advance = s.offer(
+        Command::Advance {
+            to: "publish".into(),
+        },
+        "run_owner",
+    );
+    s.lab.register(advance.clone(), BEFORE);
+    let reserved = command(&s, &advance.original, &["advance", "demo", "publish"], true);
+    assert_eq!(reserved["data"]["binding"], "M71-B10", "{reserved}");
+    s.revision = reserved["data"]["stateVersion"].as_u64().unwrap();
+    s.compare = serde_json::from_value(reserved["data"]["gate"].clone()).unwrap();
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let deferred = s.step(Command::Decide, "gate_owner");
+    let token = deferred.instance.0["openGates"][0]["token"]
+        .as_str()
+        .unwrap();
+    s.step(Command::Observe, "gate_reader");
+    let mut c = s.offer(
+        Command::Approve {
+            token: token.into(),
+        },
+        "permitted_human",
+    );
+    let q = c.original.clone();
+    c.actor = ActorKind::Agent;
+    s.lab.register(c.clone(), BEFORE);
+    let args = ["ack", "demo", token, "--reviewer", "person"];
+    assert_eq!(
+        command(&s, &q, &args, true)["error"]["code"],
+        "gate_token_invalid"
+    );
+    c.actor = ActorKind::Human;
+    s.lab.register(c, BEFORE);
+    let approved = command(&s, &q, &args, true);
+    assert_eq!(approved["events"][0]["payload"]["event_kind"], "E287");
+    assert_eq!(approved["data"]["phase"], "draft");
+    assert_eq!(approved["data"]["gateState"], "Acknowledged");
+    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json"))
+        .unwrap()
+        .contains("\"event_kind\":\"E506\""));
 }
 
-#[trace("FR-026-AC-2","FR-026-AC-7","FR-026-AC-8")]
+#[trace("FR-026-AC-2", "FR-026-AC-7", "FR-026-AC-8")]
 #[test]
-fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict(){
+fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict() {
     use std::rc::Rc;
     struct Counter(std::cell::Cell<u32>);
-    impl crate::js::Peer for Counter{
-        fn call(&self,_:&str,_:Value)->Result<Value>{self.0.set(self.0.get()+1);Err(blocked())}
+    impl crate::js::Peer for Counter {
+        fn call(&self, _: &str, _: Value) -> Result<Value> {
+            self.0.set(self.0.get() + 1);
+            Err(blocked())
+        }
     }
-    let mut s=Scenario::new();
-    let mut d=definition();
-    d["transitions"][0]["invariants"]=json!(["checks"]);
-    d["governance"]["edges"]["draft->publish"]["evaluators"]=json!({"checks":"provider/1"});
-    s.pin=parse_definition(d.clone()).unwrap();
-    skill(s.dir.path(),&d);
-    let scripts=s.dir.path().join("skill/scripts");
+    let mut s = Scenario::new();
+    let mut d = definition();
+    d["transitions"][0]["invariants"] = json!(["checks"]);
+    d["governance"]["edges"]["draft->publish"]["evaluators"] = json!({"checks":"provider/1"});
+    s.pin = parse_definition(d.clone()).unwrap();
+    skill(s.dir.path(), &d);
+    let scripts = s.dir.path().join("skill/scripts");
     std::fs::create_dir(&scripts).unwrap();
-    std::fs::write(scripts.join("invariants.js"),"unqualified").unwrap();
-    let counter=Rc::new(Counter(std::cell::Cell::new(0)));
-    let runner=||crate::runner::Runner::new(s.dir.path().into(),Path::new(".")).with_peer(counter.clone(),vec!["checks".into()]);
-    let create=crate::runner::CreateInput{id:Some("demo".into()),skill_path:Some("skill".into()),..Default::default()};
-    assert_eq!(runner().create(&create).error().unwrap().code,ErrorCode::EvidenceUnknown);
+    std::fs::write(scripts.join("invariants.js"), "unqualified").unwrap();
+    let counter = Rc::new(Counter(std::cell::Cell::new(0)));
+    let runner = || {
+        crate::runner::Runner::new(s.dir.path().into(), Path::new("."))
+            .with_peer(counter.clone(), vec!["checks".into()])
+    };
+    let create = crate::runner::CreateInput {
+        id: Some("demo".into()),
+        skill_path: Some("skill".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        runner().create(&create).error().unwrap().code,
+        ErrorCode::EvidenceUnknown
+    );
     s.start();
-    let mut c=s.offer(Command::Advance{to:"publish".into()},"run_owner");
-    c.verdicts.insert("checks".into(),Verdict{evaluator:"provider/2".into(),input:"changed".into(),passed:true,receipt:"mismatched".into()});
-    let q=c.original.clone();s.lab.register(c,BEFORE);
-    let run=crate::runner::Runner::new(s.dir.path().into(),Path::new(".")).with_peer(counter.clone(),vec!["checks".into()]).with_request(q.key,q.revision,q.gate).with_authority(Box::new(s.lab.clone()));
-    assert_eq!(run.advance("demo","publish").error().unwrap().code,ErrorCode::EvidenceUnknown);
-    assert_eq!(counter.0.get(),0);
-    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().contains("\"event_kind\":\"E505\""));
+    let mut c = s.offer(
+        Command::Advance {
+            to: "publish".into(),
+        },
+        "run_owner",
+    );
+    c.verdicts.insert(
+        "checks".into(),
+        Verdict {
+            evaluator: "provider/2".into(),
+            input: "changed".into(),
+            passed: true,
+            receipt: "mismatched".into(),
+        },
+    );
+    let q = c.original.clone();
+    s.lab.register(c, BEFORE);
+    let run = crate::runner::Runner::new(s.dir.path().into(), Path::new("."))
+        .with_peer(counter.clone(), vec!["checks".into()])
+        .with_request(q.key, q.revision, q.gate)
+        .with_authority(Box::new(s.lab.clone()));
+    assert_eq!(
+        run.advance("demo", "publish").error().unwrap().code,
+        ErrorCode::EvidenceUnknown
+    );
+    assert_eq!(counter.0.get(), 0);
+    assert!(!std::fs::read_to_string(s.dir.path().join("governed.json"))
+        .unwrap()
+        .contains("\"event_kind\":\"E505\""));
 }
 
-#[trace("FR-026-AC-3","FR-026-AC-4","FR-026-AC-6")]
+#[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6")]
 #[test]
-fn two_decisions_at_same_revision_commit_once(){
-    let mut s=Scenario::new();let token=s.defer();
-    let binding=Arc::new(std::sync::Barrier::new(2));
-    let contenders=[Command::Approve{token:token.clone()},Command::Refuse{token,reason:"details".into()}];
-    let handles:Vec<_>=contenders.into_iter().map(|cmd|{
-        let c=s.offer(cmd,"permitted_human");let q=c.original.clone();s.lab.register(c,BEFORE);
-        let store=s.store();let lab=s.lab.clone();let barrier=binding.clone();
-        std::thread::spawn(move||{barrier.wait();execute(&store,&lab,&q,None)})
-    }).collect();
-    let results:Vec<_>=handles.into_iter().map(|h|h.join().unwrap()).collect();
-    assert_eq!(results.iter().filter(|result|result.is_ok()).count(),1);
-    assert_eq!(results.iter().find_map(|x|x.as_ref().err()).unwrap().code,ErrorCode::StateVersionMismatch);
-    assert_eq!(std::fs::read_to_string(s.dir.path().join("governed.json")).unwrap().matches("\"event_kind\":\"E287\"").count(),1)
+fn two_decisions_at_same_revision_commit_once() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let binding = Arc::new(std::sync::Barrier::new(2));
+    let contenders = [
+        Command::Approve {
+            token: token.clone(),
+        },
+        Command::Refuse {
+            token,
+            reason: "details".into(),
+        },
+    ];
+    let handles: Vec<_> = contenders
+        .into_iter()
+        .map(|cmd| {
+            let c = s.offer(cmd, "permitted_human");
+            let q = c.original.clone();
+            s.lab.register(c, BEFORE);
+            let store = s.store();
+            let lab = s.lab.clone();
+            let barrier = binding.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                execute(&store, &lab, &q, None)
+            })
+        })
+        .collect();
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results.iter().find_map(|x| x.as_ref().err()).unwrap().code,
+        ErrorCode::StateVersionMismatch
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.path().join("governed.json"))
+            .unwrap()
+            .matches("\"event_kind\":\"E287\"")
+            .count(),
+        1
+    )
 }

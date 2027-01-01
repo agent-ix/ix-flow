@@ -508,7 +508,10 @@ fn dispatch_with(
     if let Some(owner) = authority {
         runner = runner.with_authority(owner)
     }
-    if ["request-key","expected-revision","gate-compare"].iter().any(|key|args.value(key).is_some()) {
+    if ["request-key", "expected-revision", "gate-compare"]
+        .iter()
+        .any(|key| args.value(key).is_some())
+    {
         let key = args
             .value("request-key")
             .filter(|k| !k.is_empty())
@@ -522,7 +525,7 @@ fn dispatch_with(
             .map(|s| serde_json::from_str(s).map_err(usage))
             .transpose()?;
         runner = runner.with_request(key.to_owned(), revision, gate);
-        if matches!(command, "history" | "progress" | "verify" | "recipe") {
+        if matches!(command, "history" | "progress" | "verify") {
             return Err(usage("use governed status or a keyed operation"));
         }
     }
@@ -700,12 +703,19 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
-    run_with_authority(argv,cwd,home,out,err,None)
+    run_with_authority(argv, cwd, home, out, err, None)
 }
 
 /// Run native dispatch with an independent deployment owner. Command-line
 /// arguments cannot configure this authority.
-pub fn run_with_authority(argv:Vec<OsString>,cwd:PathBuf,home:Option<PathBuf>,out:&mut dyn Write,err:&mut dyn Write,authority:Option<Box<dyn crate::workflow::Authority>>)->u8{
+pub fn run_with_authority(
+    argv: Vec<OsString>,
+    cwd: PathBuf,
+    home: Option<PathBuf>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    authority: Option<Box<dyn crate::workflow::Authority>>,
+) -> u8 {
     let mut offer = |root: &Path, err: &mut dyn Write| {
         crate::update::offer(root, crate::runner::version(), err);
     };
@@ -716,7 +726,10 @@ pub fn run_with_authority(argv:Vec<OsString>,cwd:PathBuf,home:Option<PathBuf>,ou
         err,
         offer: &mut offer,
     };
-    match match authority{None=>dispatch(argv,&mut io),Some(owner)=>dispatch_with(argv,&mut io,Some(owner))} {
+    match match authority {
+        None => dispatch(argv, &mut io),
+        Some(owner) => dispatch_with(argv, &mut io, Some(owner)),
+    } {
         Ok(outcome) => outcome.code(),
         Err(CliError { outcome, message }) => {
             complain(io.err, &message);

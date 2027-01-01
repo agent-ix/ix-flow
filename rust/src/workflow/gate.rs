@@ -25,17 +25,28 @@ pub(crate) fn matches_reference(current: Option<&str>, offered: &str) -> bool {
     !offered.is_empty() && current == Some(offered)
 }
 
-pub(crate) fn local_gate(mode: GateMode, edge:&crate::definition::Transition, record:Option<&Value>) -> Result<Route> {
-    if record.is_some_and(|g|g["transitionKey"]!=edge.key()||g["from"]!=edge.from||g["to"]!=edge.to||g["token"].as_str().is_none_or(str::is_empty)){
+pub(crate) fn local_gate(
+    mode: GateMode,
+    edge: &crate::definition::Transition,
+    record: Option<&Value>,
+) -> Result<Route> {
+    if record.is_some_and(|g| {
+        g["transitionKey"] != edge.key()
+            || g["from"] != edge.from
+            || g["to"] != edge.to
+            || g["token"].as_str().is_none_or(str::is_empty)
+    }) {
         return Err(error(ErrorCode::GateTokenInvalid));
     }
-    Ok(route(mode,record.is_some()))
+    Ok(route(mode, record.is_some()))
 }
 
 pub(super) fn consumable(mode: GateMode, g: &Gate, p: &Reservation) -> bool {
-    matches!((route(mode,g.state==GateState::Acknowledged),g.state),
-        (Route::Consume, GateState::Acknowledged) | (Route::Automatic, GateState::AutoAcknowledged))
-        && g.outcome.is_some() && g.outcome==p.observed
+    matches!(
+        (route(mode, g.state == GateState::Acknowledged), g.state),
+        (Route::Consume, GateState::Acknowledged) | (Route::Automatic, GateState::AutoAcknowledged)
+    ) && g.outcome.is_some()
+        && g.outcome == p.observed
 }
 
 impl Context<'_> {
@@ -169,6 +180,11 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
     }
     let mut g = before.gate()?.clone();
     if !matches!(q.command, Account | Close) {
+        if matches!(q.command, Approve { .. } | Refuse { .. })
+            && (!active(g.state) || r.state == State::Cancelled)
+        {
+            return Err(error(ErrorCode::GateTokenInvalid));
+        }
         if matches!(r.state, State::Cancelled | State::Completed) {
             return Err(blocked());
         }
@@ -225,7 +241,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             }
         }
         Present { token } | Approve { token } | Refuse { token, .. } => {
-            if !active(g.state) || !matches_reference(g.token.as_deref(),token) {
+            if !active(g.state) || !matches_reference(g.token.as_deref(), token) {
                 return Err(error(ErrorCode::GateTokenInvalid));
             }
             check_clock(ctx, &g)?;

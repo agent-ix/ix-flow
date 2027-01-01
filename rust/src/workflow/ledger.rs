@@ -22,6 +22,7 @@ struct Record {
     at: String,
     definition: Option<Definition>,
     evidence: BTreeMap<String, Proof>,
+    input: Option<input::Qualified>,
     row: String,
     run: Option<Run>,
     event: Option<Event>,
@@ -72,6 +73,8 @@ impl Ledger {
         }
         let mut previous = GENESIS_HASH.to_owned();
         let mut keys = BTreeSet::new();
+        let mut invocations = BTreeSet::new();
+        let mut originals = BTreeMap::new();
         let mut heads = BTreeMap::<&str, &Run>::new();
         let mut events = BTreeMap::<&str, Vec<Value>>::new();
         for record in &self.records {
@@ -90,11 +93,16 @@ impl Ledger {
                 continue;
             }
             let r = record.run.as_ref().ok_or_else(|| unknown("run"))?;
-            if q.run != r.id {
+            if q.run != r.id
+                || record.invocation != r.invocation
+                || record.assignment != r.assignment
+                || record.definition_hash != r.definition
+            {
                 return Err(unknown("run identity"));
             }
             if let Some(prior) = heads.insert(&q.run, r) {
-                if prior.definition != r.definition
+                if prior.compare() != q.gate
+                    || prior.definition != r.definition
                     || prior.invocation != r.invocation
                     || prior.revision != q.revision
                     || r.revision
@@ -113,6 +121,7 @@ impl Ledger {
                     return Err(unknown("gate revision"));
                 }
             } else if record.row != "M71-admission"
+                || !invocations.insert(&r.invocation)
                 || !matches!(q.command, Command::Create)
                 || r.revision != 0
                 || r.state != State::Created
@@ -126,11 +135,20 @@ impl Ledger {
                 return Err(unknown("genesis"));
             }
             if let Some(e) = &record.event {
-                if e.id != record.original || e.ts != record.at {
+                if e.id != record.original
+                    || e.ts != record.at
+                    || e.actor.id != record.principal
+                    || e.payload["event_id"]["issued_id"] != e.id
+                    || e.payload["correlation_id"] != r.invocation
+                {
                     return Err(unknown("occurrence"));
                 }
                 events.entry(&q.run).or_default().push(encode(e)?);
             }
+            if originals.insert(record.original.as_str(), record).is_some() {
+                return Err(unknown("duplicate receipt"));
+            }
+            verify_joins(r, &originals)?;
         }
         if self.head != previous {
             return Err(unknown("ledger head"));
@@ -171,6 +189,110 @@ impl Ledger {
         store::replace(&root.join("governed.json"), &bytes, true)?;
         sync(root).map_err(io)
     }
+}
+
+/// Each live reservation, decision and phase must be backed by its own
+/// original protected occurrence, even when a later snapshot looks complete.
+fn verify_joins(r: &Run, records: &BTreeMap<&str, &Record>) -> Result<()> {
+    let issued = |id: &str, number: &str| -> Result<&Record> {
+        records
+            .get(id)
+            .copied()
+            .filter(|v| {
+                v.request.run == r.id
+                    && v.event
+                        .as_ref()
+                        .is_some_and(|e| e.payload["event_kind"] == number)
+            })
+            .ok_or_else(|| unknown(number))
+    };
+    let reserve = |p: &Reservation| -> Result<()> {
+        let record = issued(&p.e505, "E505")?;
+        if record.request.key != p.key
+            || record.request.revision != p.predecessor
+            || !record
+                .run
+                .as_ref()
+                .and_then(|x| x.pending.as_ref())
+                .is_some_and(|original| p.same(original))
+        {
+            return Err(unknown("reservation"));
+        }
+        Ok(())
+    };
+    if let Some(p) = &r.pending {
+        reserve(p)?;
+    }
+    if let Some(id) = &r.cancellation {
+        issued(id, "E504")?;
+    }
+    if let Some((p, id)) = &r.committed {
+        reserve(p)?;
+        let phase = issued(id, "E285")?;
+        if phase
+            .run
+            .as_ref()
+            .and_then(|x| x.committed.as_ref())
+            .map(|(original, _)| original)
+            != Some(p)
+            || p.observed.is_none()
+            || p.to != r.phase
+        {
+            return Err(unknown("phase consumption"));
+        }
+    }
+    if let Some(g) = &r.gate {
+        reserve(&g.original)?;
+        let matched = |id: &str, number: &str| -> Result<()> {
+            let source = issued(id, number)?;
+            if source
+                .run
+                .as_ref()
+                .and_then(|x| x.gate.as_ref())
+                .is_none_or(|original| !original.original.same(&g.original))
+            {
+                return Err(unknown("foreign gate"));
+            }
+            Ok(())
+        };
+        if g.compare.generation != g.original.generation || g.compare.advance != g.original.key {
+            return Err(unknown("gate binding"));
+        }
+        if let Some(id) = &g.deferred {
+            matched(id, "E286")?;
+        }
+        if let Some(id) = &g.presented {
+            matched(id, "E506")?;
+        }
+        let result = match g.state {
+            GateState::Acknowledged | GateState::Refused => Some("E287"),
+            GateState::AutoAcknowledged => Some("E288"),
+            GateState::Expired => Some("E507"),
+            _ => None,
+        };
+        if let Some(number) = result {
+            matched(g.outcome.as_deref().ok_or_else(|| unknown(number))?, number)?;
+        }
+        for (id, row) in [
+            (&g.registration, "M72-GateDeadlineArmed"),
+            (&g.closed, "M72-GateDeadlineClosed"),
+        ] {
+            if let Some(id) = id {
+                if records.get(id.as_str()).is_none_or(|source| {
+                    source.request.run != r.id
+                        || source.row != row
+                        || source
+                            .request
+                            .gate
+                            .as_ref()
+                            .is_none_or(|x| x.generation != g.compare.generation)
+                }) {
+                    return Err(unknown(row));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn synchronize(root: &Path) -> io::Result<()> {
@@ -253,6 +375,16 @@ fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
     if q.key.trim().is_empty() || c.original.key != q.key || c.original.run != q.run {
         return Err(unknown("original request"));
     }
+    if let Some(observer) = &c.consumer {
+        let bound = match observer {
+            Consumer::Board(a) => c.assignment.as_ref() == Some(a),
+            Consumer::Duty(id, invocation) => !id.trim().is_empty() && invocation == &c.invocation,
+            Consumer::Assurance | Consumer::Qualification => true,
+        };
+        if !bound || q.command != Command::Read || c.read_token {
+            return Err(unknown("observation scope"));
+        }
+    }
     Ok(())
 }
 
@@ -264,7 +396,12 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
             Some(Capability::Enabled {
                 implementation,
                 approval,
-            }) if implementation == env!("IX_FLOW_SOURCE_REVISION") && implementation.len()==40 && !approval.is_empty() => (),
+            }) if implementation == env!("IX_FLOW_SOURCE_REVISION")
+                && implementation.len() == 40
+                && !approval.is_empty() =>
+            {
+                ()
+            }
             Some(Capability::Disabled(proof)) if !proof.is_empty() => {
                 return Err(refuse(
                     q,
@@ -348,7 +485,7 @@ fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
         return run::admit(ctx);
     }
     let r = r.ok_or_else(|| error(ErrorCode::InstanceNotFound))?;
-    if q.command == Read {
+    if matches!(q.command, Read | Recipe { .. }) {
         return ctx.movement(r.clone(), "read".into(), None);
     }
     compare(ctx, r)?;
@@ -389,8 +526,16 @@ pub(crate) struct Reply {
     pub instance: Instance,
     pub events: Vec<Event>,
     pub deferred: bool,
+    pub steps: Vec<crate::definition::RecipeStep>,
 }
-fn project(run: &Run, row: &str, c: &Cut, events: Vec<Event>, replay: bool) -> Result<Reply> {
+fn project(
+    run: &Run,
+    row: &str,
+    c: &Cut,
+    events: Vec<Event>,
+    replay: bool,
+    receipt: Option<(&str, &BTreeMap<String, Proof>)>,
+) -> Result<Reply> {
     let gate = run.gate.as_ref();
     let live = gate.filter(|g| {
         matches!(
@@ -409,9 +554,19 @@ fn project(run: &Run, row: &str, c: &Cut, events: Vec<Event>, replay: bool) -> R
         );
     }
     let display = run.compare();
-    let instance = Instance(
+    let mut instance = Instance(
         json!({"id":run.id,"phase":run.phase,"stateVersion":run.revision,"lifecycle":run.state,"binding":row,"gate":display,"gateState":gate.map(|g|g.state),"openGates":open,"defHash":run.definition,"missing":run.missing,"prerequisites":gate.map(|g|&g.missing),"replay":replay}),
     );
+    if let Some((id, evidence)) = receipt {
+        instance.0["receipt"] = json!({"id":id,"evidence":evidence});
+    }
+    instance.0["records"] = json!({
+        "advance":run.pending.as_ref().map(|p|&p.e505),
+        "deferred":gate.and_then(|g|g.deferred.as_ref()),
+        "outcome":gate.and_then(|g|g.outcome.as_ref()),
+        "phase":run.committed.as_ref().map(|(_,id)|id),
+        "cancellation":run.cancellation,
+    });
     let events = if replay {
         Vec::new()
     } else {
@@ -430,6 +585,7 @@ fn project(run: &Run, row: &str, c: &Cut, events: Vec<Event>, replay: bool) -> R
         instance,
         events,
         deferred,
+        steps: Vec::new(),
     })
 }
 
@@ -461,8 +617,17 @@ pub(super) fn transact(
     let mut ledger = Ledger::open(root, sync)?;
     let current = ledger.current(&q.run);
     validate_scope(q, c, current)?;
-    if operation(&q.command).is_some() && c.permitted!=Some(true) {
-        return Err(refuse(q,if c.permitted.is_none(){ErrorCode::WorkflowControlAuthorityUnverified}else{ErrorCode::WorkflowControlDenied},None,None))
+    if operation(&q.command).is_some() && c.permitted != Some(true) {
+        return Err(refuse(
+            q,
+            if c.permitted.is_none() {
+                ErrorCode::WorkflowControlAuthorityUnverified
+            } else {
+                ErrorCode::WorkflowControlDenied
+            },
+            None,
+            None,
+        ));
     }
     if let Some(original) = ledger.original(q, c) {
         if original.request != *q
@@ -494,10 +659,20 @@ pub(super) fn transact(
             c,
             Vec::new(),
             true,
+            Some((&original.original, &original.evidence)),
         );
     }
     if c.original != *q {
         return Err(unknown("original request"));
+    }
+    if q.command == Command::Create
+        && ledger.records.iter().any(|prior| {
+            prior.row == "M71-admission"
+                && prior.invocation == c.invocation
+                && prior.request.run != q.run
+        })
+    {
+        return Err(error(ErrorCode::WorkflowKeyConflict));
     }
     let original_definition = ledger
         .records
@@ -543,13 +718,14 @@ pub(super) fn transact(
         request: q.clone(),
         issuer: c.issuer.clone(),
         principal: c.principal.clone(),
-        invocation:c.invocation.clone(),
-        assignment:c.assignment.clone(),
-        definition_hash:c.definition_hash.clone(),
+        invocation: c.invocation.clone(),
+        assignment: c.assignment.clone(),
+        definition_hash: c.definition_hash.clone(),
         original: id.clone(),
         at: now.clone(),
         definition: None,
-        evidence: c.facts.clone(),
+        evidence: BTreeMap::new(),
+        input: None,
         row: String::new(),
         run: None,
         event: None,
@@ -561,16 +737,28 @@ pub(super) fn transact(
             if !movement.effects.is_empty() {
                 return Err(unknown("unauthorized effect"));
             }
-            let projected = project(
+            let mut projected = project(
                 &movement.run,
                 &movement.row,
                 c,
                 movement.event.iter().cloned().collect(),
                 false,
+                (!movement.projection).then_some((&id, &movement.evidence)),
             )?;
             if movement.projection {
+                if let Command::Recipe { name } = &q.command {
+                    projected.steps = pinned
+                        .def
+                        .recipes
+                        .as_ref()
+                        .and_then(|m| m.get(name))
+                        .ok_or_else(|| error(ErrorCode::RecipeNotFound))?
+                        .steps
+                        .clone();
+                }
                 return Ok(projected);
             }
+            record.input = input::qualify(&ctx, current, &movement)?;
             if q.command == Command::Create {
                 record.definition = Some(pinned.def)
             }

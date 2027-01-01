@@ -353,6 +353,9 @@ fn recover(ctx: &Context<'_>, r: &mut Run) -> Result<u8> {
         r.pending = None
     } else {
         let receipt = gate.outcome.clone().or_else(|| gate.deferred.clone());
+        if !resumed && p.observed.is_some() && p.observed == receipt {
+            return Err(blocked());
+        }
         if let Some(p) = &mut r.pending {
             p.observed = receipt
         }
@@ -417,8 +420,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             let g = r.current_gate()?;
             let p = r.pending()?.clone();
             let (edge, _) = ctx.edge(&r.phase, &p.to)?;
-            if !gate::consumable(edge.default_gate, g, &p) || !settled(ctx.cut)
-            {
+            if !gate::consumable(edge.default_gate, g, &p) || !settled(ctx.cut) {
                 return Err(unknown("terminal gate or execution evidence"));
             }
             if !requirements(ctx, &r, &p.to)?.is_empty() {

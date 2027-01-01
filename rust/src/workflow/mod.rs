@@ -7,13 +7,14 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod gate;
+mod input;
 mod ledger;
 mod receipt;
 mod run;
 mod selection;
+pub(crate) use gate::{local_gate, matches_reference, Route};
 pub(crate) use ledger::{check_local, execute};
 pub(crate) use run::edge;
-pub(crate) use gate::{local_gate, matches_reference, Route};
 
 /// The approved workflow binding. Only the definition reader constructs this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +235,11 @@ pub enum Command {
     },
     /// Read a scoped current projection.
     Read,
+    /// Resolve the steps of an enrolled recipe for the native runner.
+    Recipe {
+        /// Exact recipe in the pinned definition.
+        name: String,
+    },
 }
 
 /// Client-supplied coordinates. A command cannot enroll itself.
@@ -264,6 +270,20 @@ pub struct Assignment {
     pub case: (String, String, String),
     /// Current assignment and ownership epoch.
     pub assignment: (String, u64),
+}
+
+/// External consumers receive scoped readback only. The owner binds the
+/// assignment or initiating duty to this invocation before supplying the cut.
+#[derive(Debug, Clone)]
+pub enum Consumer {
+    /// M29, Board assignment readback.
+    Board(Assignment),
+    /// M68, initiating duty and original invocation.
+    Duty(String, String),
+    /// M70, assurance receipt observation.
+    Assurance,
+    /// M76, qualification receipt observation.
+    Qualification,
 }
 
 /// The independently verified origin of one guard input.
@@ -325,6 +345,8 @@ pub struct Cut {
     pub assignment: Option<Assignment>,
     /// Independent current assignment read.
     pub current_assignment: Option<Assignment>,
+    /// Independent observation scope. Never qualifies as a decision.
+    pub consumer: Option<Consumer>,
     /// Approved common contract and revision for each machine.
     pub contracts: BTreeMap<String, (String, String)>,
     /// Independently attributed evidence, indexed by declared fact.
@@ -477,9 +499,13 @@ struct Run {
 
 impl Run {
     fn compare(&self) -> Option<Compare> {
-        self.gate.as_ref().map(|g|g.compare.clone()).or_else(||self.pending.as_ref().map(|p|Compare{
-            advance:p.key.clone(),generation:p.generation,revision:0
-        }))
+        self.gate.as_ref().map(|g| g.compare.clone()).or_else(|| {
+            self.pending.as_ref().map(|p| Compare {
+                advance: p.key.clone(),
+                generation: p.generation,
+                revision: 0,
+            })
+        })
     }
     fn pending(&self) -> Result<&Reservation> {
         self.pending.as_ref().ok_or_else(|| unknown("E505"))

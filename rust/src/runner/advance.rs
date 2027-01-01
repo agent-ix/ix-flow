@@ -16,12 +16,16 @@ impl Runner {
             Some(_) => None,
         };
         let mode = mode.ok_or_else(|| CoreError::command_failed("Invalid gate mode"))?;
-        let confirmed=if mode==GateMode::Hitl{
-            gate_with(listed(&current,"satisfiedGates")?,"transitionKey",&key)?
-        }else{None};
-        if crate::workflow::local_gate(mode,transition,confirmed)? == crate::workflow::Route::Defer {
+        let confirmed = if mode == GateMode::Hitl {
+            gate_with(listed(&current, "satisfiedGates")?, "transitionKey", &key)?
+        } else {
+            None
+        };
+        if crate::workflow::local_gate(mode, transition, confirmed)?
+            == crate::workflow::Route::Defer
+        {
             let open = listed(&current, "openGates")?;
-            let (saved, events) = if let Some(existing)=gate_with(open, "transitionKey", &key)? {
+            let (saved, events) = if let Some(existing) = gate_with(open, "transitionKey", &key)? {
                 crate::workflow::local_gate(mode, transition, Some(existing))?;
                 (current, Vec::new())
             } else {

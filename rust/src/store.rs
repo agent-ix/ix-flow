@@ -150,7 +150,7 @@ impl Store {
     /// Reads a run.
     #[implements("FR-012-AC-1", "FR-012-AC-4")]
     pub fn get(&self, id: &str) -> Result<Instance> {
-        crate::workflow::check_local(&self.root,id)?;
+        crate::workflow::check_local(&self.root, id)?;
         self.maybe_get(id)?.ok_or_else(|| {
             CoreError::new(
                 ErrorCode::InstanceNotFound,

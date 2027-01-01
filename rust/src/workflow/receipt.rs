@@ -37,9 +37,9 @@ struct Wire<'a> {
     effect_intent_id: Identity<'a>,
     payload: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    case_revision: Option<&'a str>,
+    case_revision: Option<Identity<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    assignment_epoch: Option<u64>,
+    assignment_epoch: Option<Revision>,
 }
 
 #[derive(Debug)]
@@ -63,7 +63,22 @@ impl Context<'_> {
             &[(binding, true)],
             selection::eligibility(&run, self.cut),
         )?;
-        self.movement(run, chosen.id(), output)
+        let mut evidence = BTreeMap::new();
+        for &fact in chosen.facts {
+            let proof = self.cut.facts.get(fact).ok_or_else(|| unknown(fact))?;
+            let original = match fact {
+                "E285" => run.committed.as_ref().map(|(_, id)| id),
+                "E504" => run.cancellation.as_ref(),
+                "E286" => run.gate()?.deferred.as_ref(),
+                "E287" | "E288" | "E507" => run.gate()?.outcome.as_ref(),
+                _ => Some(&proof.reference),
+            };
+            if original != Some(&proof.reference) {
+                return Err(unknown(fact));
+            }
+            evidence.insert(fact.to_owned(), proof.clone());
+        }
+        self.record(run, chosen.id(), output, evidence)
     }
     pub(super) fn movement(
         &self,
@@ -71,7 +86,18 @@ impl Context<'_> {
         row: String,
         output: Option<EventKind>,
     ) -> Result<Move> {
-        let event = output.map(|kind| self.event(&run, kind)).transpose()?;
+        self.record(run, row, output, BTreeMap::new())
+    }
+    fn record(
+        &self,
+        run: Run,
+        row: String,
+        output: Option<EventKind>,
+        evidence: BTreeMap<String, Proof>,
+    ) -> Result<Move> {
+        let event = output
+            .map(|kind| self.event(&run, kind, &evidence))
+            .transpose()?;
         let projection = matches!(
             row.as_str(),
             "M72-B25" | "M72-B26" | "M71-B33" | "M71-B34" | "read"
@@ -81,12 +107,12 @@ impl Context<'_> {
             row,
             event,
             effects: Vec::new(),
-            evidence: self.cut.facts.clone(),
+            evidence,
             projection,
         })
     }
 
-    fn event(&self, r: &Run, kind: EventKind) -> Result<Event> {
+    fn event(&self, r: &Run, kind: EventKind, evidence: &BTreeMap<String, Proof>) -> Result<Event> {
         let q = self.request;
         let c = self.cut;
         let reference =
@@ -142,7 +168,7 @@ impl Context<'_> {
             ),
             (EventKind::GateAutoAcked, _) => (
                 "E288",
-                json!({"gate":gate()?,"configured_rule":reference("rule",c.automatic.as_deref().ok_or_else(||unknown("automatic"))?),"evidence":c.facts.values().collect::<Vec<_>>()}),
+                json!({"gate":gate()?,"configured_rule":reference("rule",c.automatic.as_deref().ok_or_else(||unknown("automatic"))?),"evidence":evidence.values().collect::<Vec<_>>()}),
             ),
             (EventKind::WorkflowHeld, Command::Hold { cause, condition }) => (
                 "E502",
@@ -246,8 +272,7 @@ impl Context<'_> {
                 issuer: &c.issuer,
                 issued_id: &q.key,
             },
-            evidence_references: c
-                .facts
+            evidence_references: evidence
                 .values()
                 .map(|p| Identity {
                     kind: "evidence",
@@ -260,8 +285,14 @@ impl Context<'_> {
                 issuer: "Board",
                 issued_id: &r.invocation,
             },
-            case_revision: r.assignment.as_ref().map(|a| a.case.2.as_str()),
-            assignment_epoch: r.assignment.as_ref().map(|a| a.assignment.1),
+            case_revision: r.assignment.as_ref().map(|a| Identity {
+                kind: "case_revision",
+                issuer: "Board",
+                issued_id: &a.case.2,
+            }),
+            assignment_epoch: r.assignment.as_ref().map(|a| Revision {
+                value: a.assignment.1,
+            }),
             payload,
         };
         Ok(Event::new(
