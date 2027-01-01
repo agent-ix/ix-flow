@@ -22,4 +22,5 @@ pub mod skill;
 pub mod store;
 pub mod template;
 mod update;
+pub mod workflow;
 mod yaml;

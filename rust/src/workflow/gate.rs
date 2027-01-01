@@ -1,0 +1,290 @@
+//! M72. A decision only settles one gate. It cannot write a phase.
+use super::*;
+use crate::event::{ActorKind, EventKind};
+use receipt::Move;
+use selection::Binding;
+
+impl Context<'_> {
+    pub(super) fn human(&self, r: &Run) -> Result<&str> {
+        let p = r.pending()?;
+        self.edge(&p.from, &p.to)?
+            .1
+            .human
+            .as_deref()
+            .ok_or_else(|| unknown("human policy"))
+    }
+}
+
+pub(super) fn shortages(ctx: &Context<'_>, r: &Run) -> Result<BTreeSet<Prerequisite>> {
+    let p = r.pending()?;
+    let (_, rule) = ctx.edge(&p.from, &p.to)?;
+    let mut missing = BTreeSet::new();
+    for need in &rule.prerequisites {
+        let satisfied = match need {
+            Prerequisite::Seed(name) => r.items.get(name).is_some_and(|list| !list.is_empty()),
+            Prerequisite::Link { .. } => r.links.contains(need),
+            Prerequisite::Interview(name) => {
+                run::interview_missing(&ctx.pinned.def, r, name)?.is_empty()
+            }
+        };
+        if !satisfied {
+            missing.insert(need.clone());
+        }
+    }
+    Ok(missing)
+}
+
+fn active(s: GateState) -> bool {
+    matches!(s, GateState::Deferred | GateState::AwaitingAcknowledgement)
+}
+
+fn check_clock(ctx: &Context<'_>, g: &Gate) -> Result<()> {
+    if g.deadline.is_some()
+        && (g.clock != ctx.cut.clock
+            || !g
+                .clock
+                .as_ref()
+                .is_some_and(|(id, version)| !id.is_empty() && !version.is_empty()))
+    {
+        return Err(unknown("M72-DeadlineClockAuthority"));
+    }
+    Ok(())
+}
+
+fn account(r: &Run, g: &mut Gate) -> Result<u8> {
+    use GateState::*;
+    if matches!(g.state, Acknowledged | AutoAcknowledged) {
+        if r.committed.as_ref().is_some_and(|(p, id)| {
+            !id.is_empty()
+                && p.same(&g.original)
+                && p.observed.is_some()
+                && p.observed == g.outcome
+                && r.phase == p.to
+        }) {
+            return Ok(if g.state == Acknowledged { 25 } else { 26 });
+        }
+        return Err(blocked());
+    }
+    let base = match g.state {
+        Proposed => 17,
+        Open => 19,
+        Deferred => 21,
+        AwaitingAcknowledgement => 23,
+        _ => return Err(blocked()),
+    };
+    let n = if r.state == State::Cancelled && r.cancellation.is_some() && r.current_gate().is_ok() {
+        g.outcome = r.cancellation.clone();
+        base
+    } else if let Some((other, id)) = r.committed.as_ref().filter(|(p, id)| {
+        !id.is_empty()
+            && p.generation > g.compare.generation
+            && p.from == g.original.from
+            && p.to != g.original.to
+            && p.to == r.phase
+            && p.e505 != g.original.e505
+    }) {
+        if other.predecessor < g.original.predecessor {
+            return Err(blocked());
+        }
+        g.outcome = Some(id.clone());
+        base + 1
+    } else {
+        return Err(unknown("E504 or displacing E285"));
+    };
+    g.token = None;
+    g.state = Superseded;
+    Ok(n)
+}
+
+pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
+    use Command::*;
+    use EventKind::*;
+    use GateState::*;
+    let mut r = before.clone();
+    let q = ctx.request;
+    if matches!(q.command, Propose) {
+        ctx.require("workflow_reader")?;
+        if r.state != State::Advancing || r.gate.is_some() {
+            return Err(blocked());
+        }
+        let p = r.pending()?;
+        if p.e505.is_empty() || p.from != r.phase || p.predecessor >= r.revision {
+            return Err(unknown("E505"));
+        }
+        let g = Gate {
+            compare: Compare {
+                advance: p.key.clone(),
+                generation: p.generation,
+                revision: 0,
+            },
+            state: Proposed,
+            original: p.clone(),
+            token: None,
+            deferred: None,
+            presented: None,
+            outcome: None,
+            deadline: None,
+            clock: None,
+            registration: None,
+            closed: None,
+            evaluated: None,
+            missing: shortages(ctx, &r)?,
+        };
+        r.gate = Some(g);
+        return ctx.movement(r, "M72-admission".into(), None);
+    }
+    let mut g = before.gate()?.clone();
+    if !matches!(q.command, Account | Close) {
+        if matches!(r.state, State::Cancelled | State::Completed) {
+            return Err(blocked());
+        }
+        r.current_gate()?;
+    }
+    let (edge, rule) = ctx.edge(&g.original.from, &g.original.to)?;
+    let (n, event) = match &q.command {
+        Evaluate if g.state == Proposed => {
+            let p = r.pending()?;
+            let (src, id) = p.supplemental.as_ref().map_or(
+                ("phase.advance_requested", p.e505.as_str()),
+                |(name, id)| (name.as_str(), id.as_str()),
+            );
+            if g.evaluated.as_deref() == Some(id) {
+                return Err(blocked());
+            }
+            g.missing = shortages(ctx, &r)?;
+            let missing = !g.missing.is_empty();
+            let n = match src {
+                "phase.advance_requested" if !missing => 1,
+                "item.system_seeded" => 2 + u8::from(missing),
+                "items.linked" => 4 + u8::from(missing),
+                "interview.answers_recorded" => 6 + u8::from(missing),
+                _ => return Err(blocked()),
+            };
+            g.evaluated = Some(id.into());
+            if !missing {
+                g.state = Open
+            }
+            (n, None)
+        }
+        Decide if g.state == Open => {
+            if !shortages(ctx, &r)?.is_empty() {
+                return Err(blocked());
+            }
+            if edge.default_gate == GateMode::Hitl {
+                ctx.human(&r)?;
+                g.deadline = rule.deadline.clone();
+                if g.deadline.is_some() {
+                    g.clock = ctx.cut.clock.clone();
+                    check_clock(ctx, &g)?
+                }
+                g.token = Some(format!("ack_{}", ctx.id));
+                g.deferred = Some(ctx.id.into());
+                g.state = Deferred;
+                (9, Some(GateDeferred))
+            } else {
+                if ctx.cut.automatic.is_none() || rule.automatic != ctx.cut.automatic {
+                    return Err(unknown("automatic rule"));
+                }
+                g.outcome = Some(ctx.id.into());
+                g.state = AutoAcknowledged;
+                (8, Some(GateAutoAcked))
+            }
+        }
+        Present { token } | Approve { token } | Refuse { token, .. } => {
+            if !active(g.state) || g.token.as_ref() != Some(token) || token.is_empty() {
+                return Err(error(ErrorCode::GateTokenInvalid));
+            }
+            check_clock(ctx, &g)?;
+            if g.deadline.as_deref().is_some_and(|d| ctx.now >= d) {
+                return Err(error(ErrorCode::GateTokenInvalid));
+            }
+            let required = ctx.human(&r)?;
+            if matches!(q.command, Present { .. }) {
+                let Some((recipient, reference, actions)) = &ctx.cut.presentation else {
+                    return Err(unknown("presentation"));
+                };
+                if g.state != Deferred
+                    || recipient != required
+                    || reference != token
+                    || actions != &["approve", "refuse"]
+                {
+                    return Err(blocked());
+                }
+                g.presented = Some(ctx.id.into());
+                g.state = AwaitingAcknowledgement;
+                (10, Some(GatePresented))
+            } else {
+                let human = ctx
+                    .cut
+                    .human
+                    .as_deref()
+                    .ok_or_else(|| unknown("human response"))?;
+                if ctx.cut.actor != ActorKind::Human
+                    || ctx.cut.principal != required
+                    || human != required
+                    || ctx.cut.role != "permitted_human"
+                {
+                    return Err(error(ErrorCode::GateTokenInvalid));
+                }
+                let shown = g.state == AwaitingAcknowledgement;
+                let n = if let Refuse { reason, .. } = &q.command {
+                    if reason.trim().is_empty() {
+                        return Err(blocked());
+                    }
+                    g.state = Refused;
+                    12
+                } else {
+                    g.state = Acknowledged;
+                    11
+                };
+                g.outcome = Some(ctx.id.into());
+                (if shown { n + 3 } else { n }, Some(GateAcknowledged))
+            }
+        }
+        Arm if active(g.state)
+            && g.deadline.is_some()
+            && g.deferred.is_some()
+            && g.registration.is_none() =>
+        {
+            ctx.require("deadline_owner")?;
+            check_clock(ctx, &g)?;
+            g.registration = Some(ctx.id.into());
+            g.compare.revision = bump(g.compare.revision)?;
+            r.gate = Some(g);
+            return ctx.movement(r, "M72-GateDeadlineArmed".into(), None);
+        }
+        Due if active(g.state) => {
+            check_clock(ctx, &g)?;
+            if g.registration.is_none()
+                || g.closed.is_some()
+                || !g.deadline.as_deref().is_some_and(|d| ctx.now >= d)
+            {
+                return Err(blocked());
+            }
+            let n = if g.state == Deferred { 13 } else { 16 };
+            g.state = Expired;
+            g.token = None;
+            g.outcome = Some(ctx.id.into());
+            (n, Some(GateExpired))
+        }
+        Close
+            if !active(g.state)
+                && g.outcome.is_some()
+                && g.registration.is_some()
+                && g.closed.is_none() =>
+        {
+            ctx.require("deadline_owner")?;
+            g.closed = Some(ctx.id.into());
+            g.compare.revision = bump(g.compare.revision)?;
+            r.gate = Some(g);
+            return ctx.movement(r, "M72-GateDeadlineClosed".into(), None);
+        }
+        Account => (account(&r, &mut g)?, None),
+        _ => return Err(blocked()),
+    };
+    if n < 25 {
+        g.compare.revision = bump(g.compare.revision)?
+    }
+    r.gate = Some(g);
+    ctx.finish(r, Binding::gate(n)?, event)
+}

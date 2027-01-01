@@ -1,0 +1,281 @@
+//! Original catalogue occurrences. The local history spelling is a projection.
+use super::*;
+use crate::event::{Actor, Event, EventKind};
+
+#[derive(Serialize)]
+struct Identity<'a> {
+    kind: &'a str,
+    issuer: &'a str,
+    issued_id: &'a str,
+}
+#[derive(Serialize)]
+struct Revision {
+    value: u64,
+}
+#[derive(Serialize)]
+struct Occurrence<'a> {
+    instant: &'a str,
+    domain: &'a str,
+}
+#[derive(Serialize)]
+struct Wire<'a> {
+    event_id: Identity<'a>,
+    event_kind: &'a str,
+    schema_version: &'a str,
+    producer: &'a str,
+    producer_identity: Identity<'a>,
+    subject_kind: &'a str,
+    subject_id: Identity<'a>,
+    subject_revision: Revision,
+    occurred_at: Occurrence<'a>,
+    observed_at: &'a str,
+    authority_reference: Identity<'a>,
+    model_revision: Identity<'a>,
+    correlation_id: &'a str,
+    causation_event_id: Identity<'a>,
+    evidence_references: Vec<Identity<'a>>,
+    effect_intent_id: Identity<'a>,
+    payload: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    case_revision: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignment_epoch: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct Move {
+    pub run: Run,
+    pub row: String,
+    pub event: Option<Event>,
+    pub effects: Vec<std::convert::Infallible>,
+    pub evidence: BTreeMap<String, Proof>,
+    pub projection: bool,
+}
+impl Context<'_> {
+    pub(super) fn finish(
+        &self,
+        run: Run,
+        binding: selection::Binding,
+        output: Option<EventKind>,
+    ) -> Result<Move> {
+        let chosen = selection::select(
+            self.cut,
+            &[(binding, true)],
+            selection::eligibility(&run, self.cut),
+        )?;
+        self.movement(run, chosen.id(), output)
+    }
+    pub(super) fn movement(
+        &self,
+        run: Run,
+        row: String,
+        output: Option<EventKind>,
+    ) -> Result<Move> {
+        let event = output.map(|kind| self.event(&run, kind)).transpose()?;
+        let projection = matches!(
+            row.as_str(),
+            "M72-B25" | "M72-B26" | "M71-B33" | "M71-B34" | "read"
+        );
+        Ok(Move {
+            run,
+            row,
+            event,
+            effects: Vec::new(),
+            evidence: self.cut.facts.clone(),
+            projection,
+        })
+    }
+
+    fn event(&self, r: &Run, kind: EventKind) -> Result<Event> {
+        let q = self.request;
+        let c = self.cut;
+        let reference =
+            |kind: &str, id: &str| json!({"kind":kind,"issuer":"ix-flow","issued_id":id});
+        let principal = |name: &str| json!({"kind":"principal","issuer":c.issuer,"issued_id":name});
+        let run = reference("workflow_run", &r.id);
+        let mut subject = "workflow_run";
+        let mut subject_id = r.id.clone();
+        let mut revision = r.revision;
+        let gate = || -> Result<Value> {
+            let g = r.gate()?;
+            Ok(
+                json!({"run":r.id,"definition_revision":r.definition,"advance":g.original.e505,"generation":g.compare.generation,"gate_revision":g.compare.revision,"from":g.original.from,"to":g.original.to}),
+            )
+        };
+        let token = || -> Result<Value> {
+            Ok(reference(
+                "gate_reference",
+                r.gate()?.token.as_deref().ok_or_else(|| unknown("token"))?,
+            ))
+        };
+        let (number, mut payload) = match (kind, &q.command) {
+            (EventKind::WorkflowCreated, _) => (
+                "E284",
+                json!({"definition":reference("definition",&r.definition),"run_identity":run,"actor":principal(&c.principal)}),
+            ),
+            (EventKind::AdvanceRequested, Command::Advance { to }) => (
+                "E505",
+                json!({"run":run,"target_phase":reference("phase",to),"expected_revision":Revision{value:q.revision}}),
+            ),
+            (EventKind::PhaseAdvanced, _) => {
+                let (p, _) = r.committed.as_ref().ok_or_else(|| unknown("E285"))?;
+                (
+                    "E285",
+                    json!({"prior_phase":reference("phase",&p.from),"target_phase":reference("phase",&r.phase),"revision":Revision{value:r.revision}}),
+                )
+            }
+            (EventKind::GateDeferred, _) => (
+                "E286",
+                json!({"gate":gate()?,"token":token()?,"required_actor":principal(self.human(r)?)}),
+            ),
+            (EventKind::GatePresented, _) => (
+                "E506",
+                json!({"gate":gate()?,"token_reference":token()?,"required_actor":principal(self.human(r)?)}),
+            ),
+            (EventKind::GateAcknowledged, _) => (
+                "E287",
+                json!({"gate":gate()?,"token":token()?,"response":match &q.command{Command::Refuse{reason,..}=>json!({"decision":"refused","reason":reason,"actor":principal(&c.principal)}),_=>json!({"decision":"approved","actor":principal(&c.principal)})}}),
+            ),
+            (EventKind::GateExpired, _) => (
+                "E507",
+                json!({"gate":gate()?,"declared_expiry":r.gate()?.deadline,"deadline":reference("registration",r.gate()?.registration.as_deref().ok_or_else(||unknown("registration"))?)}),
+            ),
+            (EventKind::GateAutoAcked, _) => (
+                "E288",
+                json!({"gate":gate()?,"configured_rule":reference("rule",c.automatic.as_deref().ok_or_else(||unknown("automatic"))?),"evidence":c.facts.values().collect::<Vec<_>>()}),
+            ),
+            (EventKind::WorkflowHeld, Command::Hold { cause, condition }) => (
+                "E502",
+                json!({"run":run,"cause":reference("cause",cause),"resume_condition":reference("condition",condition)}),
+            ),
+            (EventKind::WorkflowResumed, Command::Resume { hold }) => (
+                "E503",
+                json!({"run":run,"cleared_cause":reference("hold",hold)}),
+            ),
+            (EventKind::WorkflowCancelled, Command::Cancel { reason }) => (
+                "E504",
+                json!({"run":run,"reason":reference("reason",reason)}),
+            ),
+            (EventKind::AnswersRecorded, Command::Answer { interview, answers }) => (
+                "E289",
+                json!({"run":run,"question_identities":answers.keys().map(|key|json!({"interview":interview,"key":key})).collect::<Vec<_>>(),"responses":answers.values().map(|v|json!({"value":v})).collect::<Vec<_>>()}),
+            ),
+            (
+                EventKind::ItemsLinked,
+                Command::Link {
+                    kind,
+                    source,
+                    target,
+                },
+            ) => (
+                "E293",
+                json!({"source_item":reference("item",source),"target_item":reference("item",target),"relationship":reference("relationship",kind)}),
+            ),
+            (
+                EventKind::ItemAdded | EventKind::ItemSystemSeeded,
+                Command::Add { kind, item } | Command::Seed { kind, item },
+            ) => {
+                subject = "workflow_item";
+                subject_id = format!("{}/{}/{}", r.id, kind, run::item_id(item)?);
+                let item = reference(subject, &subject_id);
+                if matches!(q.command, Command::Seed { .. }) {
+                    ("E292", json!({"system_owned_item":item}))
+                } else {
+                    (
+                        "E290",
+                        json!({"run":run,"item":item,"type":reference("type",kind)}),
+                    )
+                }
+            }
+            (EventKind::ItemUpdated, Command::Update { kind, id, .. }) => {
+                subject = "workflow_item";
+                subject_id = format!("{}/{}/{}", r.id, kind, id);
+                (
+                    "E291",
+                    json!({"item":reference(subject,&subject_id),"revision":Revision{value:r.revision}}),
+                )
+            }
+            _ => return Err(unknown("event payload")),
+        };
+        payload["occurred_at"] = Value::from(self.now);
+        if matches!(number, "E286" | "E287" | "E288" | "E506" | "E507") {
+            let g = r.gate()?;
+            subject = "workflow_gate";
+            subject_id = format!("{}/{}", r.id, g.compare.generation);
+            revision = g.compare.revision;
+        }
+        let wire = Wire {
+            event_id: Identity {
+                kind: "event",
+                issuer: "ix-flow",
+                issued_id: self.id,
+            },
+            event_kind: number,
+            schema_version: "1",
+            producer: &c.role,
+            producer_identity: Identity {
+                kind: "principal",
+                issuer: &c.issuer,
+                issued_id: &c.principal,
+            },
+            subject_kind: subject,
+            subject_id: Identity {
+                kind: subject,
+                issuer: "ix-flow",
+                issued_id: &subject_id,
+            },
+            subject_revision: Revision { value: revision },
+            occurred_at: Occurrence {
+                instant: self.now,
+                domain: "UTC",
+            },
+            observed_at: self.now,
+            authority_reference: Identity {
+                kind: "authority",
+                issuer: &c.issuer,
+                issued_id: &q.key,
+            },
+            model_revision: Identity {
+                kind: "model_revision",
+                issuer: "ix-flow",
+                issued_id: selection::MODEL,
+            },
+            correlation_id: &r.invocation,
+            causation_event_id: Identity {
+                kind: "event",
+                issuer: &c.issuer,
+                issued_id: &q.key,
+            },
+            evidence_references: c
+                .facts
+                .values()
+                .map(|p| Identity {
+                    kind: "evidence",
+                    issuer: &p.authority,
+                    issued_id: &p.reference,
+                })
+                .collect(),
+            effect_intent_id: Identity {
+                kind: "effect_intent",
+                issuer: "Board",
+                issued_id: &r.invocation,
+            },
+            case_revision: r.assignment.as_ref().map(|a| a.case.2.as_str()),
+            assignment_epoch: r.assignment.as_ref().map(|a| a.assignment.1),
+            payload,
+        };
+        Ok(Event::new(
+            self.id.into(),
+            self.now.into(),
+            Actor {
+                kind: c.actor,
+                id: c.principal.clone(),
+                ack_token: None,
+                extra: Map::new(),
+            },
+            kind,
+            encode(&wire)?,
+            Value::from(self.previous),
+        ))
+    }
+}

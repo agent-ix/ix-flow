@@ -110,13 +110,17 @@ impl Store {
         Self { root }
     }
 
-    fn instance_path(&self, id: &str) -> PathBuf {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn instance_path(&self, id: &str) -> PathBuf {
         self.root.join("instances").join(format!("{id}.json"))
     }
 
     /// Takes the writer lock. It is released when the file is dropped.
     #[implements("FR-021-AC-1", "FR-023-AC-8")]
-    fn lock(&self) -> Result<fs::File> {
+    pub(crate) fn lock(&self) -> Result<fs::File> {
         make_dir(&self.root)?;
         let path = self.root.join(".lock");
         let file = fs::OpenOptions::new()
@@ -162,6 +166,7 @@ impl Store {
         let id = jsv::string(given);
         self.maybe_get(&id)?;
         let _lock = self.lock()?;
+        crate::workflow::check_local(&self.root, &id)?;
         if let Some(existing) = self.maybe_get(&id)? {
             return Err(conflict(
                 given,
@@ -188,6 +193,7 @@ impl Store {
         let name = jsv::string(id);
         self.maybe_get(&name)?;
         let _lock = self.lock()?;
+        crate::workflow::check_local(&self.root, &name)?;
         let current = self.get(&name).map_err(|mut e| {
             // The error reports the id as the run holds it, which need not be
             // a string.
@@ -328,6 +334,14 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         make_dir(parent)?;
     }
+    replace(
+        path,
+        format!("{}\n", json::pretty(&value)).as_bytes(),
+        false,
+    )
+}
+
+pub(crate) fn replace(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(
         ".tmp.{}.{}",
@@ -343,7 +357,13 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     // the rename does.
     let written = options
         .open(&tmp)
-        .and_then(|mut file| file.write_all(format!("{}\n", json::pretty(&value)).as_bytes()))
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            if durable {
+                file.sync_all()?
+            }
+            Ok(())
+        })
         .map_err(|e| io_error(&tmp, &e))
         .and_then(|()| {
             fs::rename(&tmp, path).map_err(|e| {

@@ -6,6 +6,12 @@ impl Runner {
     /// Adds an item.
     #[implements("FR-009-AC-1", "FR-009-AC-2")]
     pub fn add_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed_object(id, item, |item| Command::Add {
+                kind: item_type.into(),
+                item,
+            });
+        }
         let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             // Only a host seeds these, even while the type is empty.
@@ -36,6 +42,12 @@ impl Runner {
     /// Seeds a system-owned item from a trusted host.
     #[implements("FR-022-AC-11")]
     pub fn seed_system_owned_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed_object(id, item, |item| Command::Seed {
+                kind: item_type.into(),
+                item,
+            });
+        }
         let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             let details = json!({ "id": id, "type": item_type });
@@ -71,6 +83,13 @@ impl Runner {
     /// Overwrites fields of an item.
     #[implements("FR-019-AC-1", "FR-019-AC-2", "FR-019-AC-3")]
     pub fn update_item(&self, id: &str, item_type: &str, target: &str, patch: &Value) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed_object(id, patch, |patch| Command::Update {
+                kind: item_type.into(),
+                id: target.into(),
+                patch,
+            });
+        }
         let outcome = self.mutate(id, "skillPath", |current| {
             let workflow = self.resolve(current)?;
             if workflow.pinned.def.is_system_owned(item_type) {
@@ -103,6 +122,22 @@ impl Runner {
     /// Records a link.
     #[implements("FR-020-AC-1")]
     pub fn link_items(&self, id: &str, link: &Value) -> Envelope {
+        if self.coordinates.is_some() {
+            let field = |name: &str| {
+                link.get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            return self.governed(
+                id,
+                Command::Link {
+                    kind: field("kind"),
+                    source: field("from"),
+                    target: field("to"),
+                },
+            );
+        }
         self.link(id, Some(link))
     }
 

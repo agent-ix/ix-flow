@@ -6,6 +6,16 @@ impl Runner {
     pub(super) fn try_create(&self, input: &CreateInput) -> Result<Outcome> {
         let (workflow, skill_root) = self.resolve_for_create(input)?;
         let def = &workflow.pinned.def;
+        if self.coordinates.is_some() || def.governance.is_some() {
+            if input.gate_mode.is_some() || !input.gates.is_empty() {
+                return Err(crate::workflow::blocked());
+            }
+            return self.protected(
+                input.id.as_deref().unwrap_or_default(),
+                Command::Create,
+                Some(&workflow.pinned),
+            );
+        }
         let gate_config = gate_config(&workflow.pinned, input)?;
         let id = match &input.id {
             Some(id) => id.clone(),
@@ -65,7 +75,12 @@ impl Runner {
             return Ok((workflow.clone(), None));
         };
         let root = template::resolve(&self.cwd, skill);
-        let mut workflows = load_skill_with(&root, &self.js)?;
+        let mut workflows = crate::skill::load_selected(
+            &root,
+            &self.js,
+            input.definition_name.as_deref(),
+            self.coordinates.is_some(),
+        )?;
         let shown = root.to_string_lossy().into_owned();
         if workflows.is_empty() {
             return Err(CoreError::new(
@@ -117,6 +132,7 @@ impl Runner {
         let hash = instance.get("defHash").and_then(Value::as_str);
         found
             .filter(|w| Some(w.pinned.content_hash.as_str()) == hash)
+            .filter(|w| w.pinned.def.governance.is_none())
             .ok_or_else(|| {
                 CoreError::new(
                     ErrorCode::DefinitionHashMismatch,

@@ -40,6 +40,16 @@ Usage:
   ix-flow link-items <run-id> (--link <json> | --link-file <path>)
   ix-flow verify <run-id>
   ix-flow history <run-id>
+  ix-flow workflow <run-id> --operation <json>
+  ix-flow hold <run-id> <cause> <condition>
+  ix-flow resume-control <run-id> <hold-key>
+  ix-flow cancel <run-id> <reason>
+  ix-flow present <run-id> <gate-reference>
+  ix-flow refuse <run-id> <gate-reference> <reason>
+  ix-flow recover <run-id>
+
+Governed coordinates: --request-key <key> --expected-revision <n> [--gate-compare <json>]
+Governed commands require an enrolled owner.
 
 Global flags:
   --json
@@ -63,6 +73,10 @@ const SWITCHES: &[&str] = &[
 ];
 
 const VALUE_FLAGS: &[&str] = &[
+    "request-key",
+    "expected-revision",
+    "gate-compare",
+    "operation",
     "path",
     "id",
     "name",
@@ -457,6 +471,14 @@ fn directories(args: &Args, home: Option<&Path>) -> Result<Dirs, CliError> {
 
 #[implements("FR-002-AC-1", "FR-002-AC-2", "FR-002-AC-3", "FR-002-AC-4")]
 fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
+    dispatch_with(argv, io, None)
+}
+fn dispatch_with(
+    argv: Vec<OsString>,
+    io: &mut Io<'_>,
+    authority: Option<Box<dyn crate::workflow::Authority>>,
+) -> Result<Outcome, CliError> {
+    use crate::workflow::Command;
     let args = parse(argv)?;
     let command = args.positionals.first().map(String::as_str);
     if args.has("version") || command == Some("version") {
@@ -482,7 +504,28 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
         }
     }
     let dirs = directories(&args, io.home.as_deref())?;
-    let runner = Runner::new(io.cwd.clone(), &dirs.state);
+    let mut runner = Runner::new(io.cwd.clone(), &dirs.state);
+    if let Some(owner) = authority {
+        runner = runner.with_authority(owner)
+    }
+    if args.has("request-key") || args.has("expected-revision") || args.has("gate-compare") {
+        let key = args
+            .value("request-key")
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| usage("missing request key"))?;
+        let revision = args
+            .value("expected-revision")
+            .and_then(|r| r.parse().ok())
+            .ok_or_else(|| usage("expected revision required"))?;
+        let gate = args
+            .value("gate-compare")
+            .map(|s| serde_json::from_str(s).map_err(usage))
+            .transpose()?;
+        runner = runner.with_request(key.to_owned(), revision, gate);
+        if matches!(command, "history" | "progress" | "verify" | "recipe") {
+            return Err(usage("use governed status or a keyed operation"));
+        }
+    }
     let runner = &runner;
     let json_output = args.has("json");
 
@@ -490,6 +533,56 @@ fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     // that is refused is offered no update.
     let mut usable = true;
     let action: Box<dyn FnOnce() -> Envelope + '_> = match command {
+        "workflow" | "hold" | "cancel" | "resume-control" | "present" | "refuse" | "recover" => {
+            let operation = match command {
+                "hold" => {
+                    let [_, cause, condition] =
+                        positionals(&args, command, "<run-id> <cause> <condition>")?;
+                    Command::Hold {
+                        cause: cause.into(),
+                        condition: condition.into(),
+                    }
+                }
+                "cancel" => {
+                    let [_, reason] = positionals(&args, command, "<run-id> <reason>")?;
+                    Command::Cancel {
+                        reason: reason.into(),
+                    }
+                }
+                "resume-control" => {
+                    let [_, hold] = positionals(&args, command, "<run-id> <hold-key>")?;
+                    Command::Resume { hold: hold.into() }
+                }
+                "present" => {
+                    let [_, token] = positionals(&args, command, "<run-id> <gate-reference>")?;
+                    Command::Present {
+                        token: token.into(),
+                    }
+                }
+                "refuse" => {
+                    let [_, token, reason] =
+                        positionals(&args, command, "<run-id> <gate-reference> <reason>")?;
+                    Command::Refuse {
+                        token: token.into(),
+                        reason: reason.into(),
+                    }
+                }
+                "recover" => {
+                    let [_] = positionals(&args, command, "<run-id>")?;
+                    Command::Recover
+                }
+                _ => {
+                    let [_] = positionals(&args, command, "<run-id>")?;
+                    serde_json::from_str(
+                        args.value("operation")
+                            .ok_or_else(|| usage("missing operation"))?,
+                    )
+                    .map_err(usage)?
+                }
+            };
+            let id = &args.positionals[1];
+            Box::new(move || runner.governed(id, operation))
+        }
         "run" => {
             if args.positionals.len() > 2 {
                 return Err(usage(format!(

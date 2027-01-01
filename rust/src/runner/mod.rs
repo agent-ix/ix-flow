@@ -28,11 +28,13 @@ use crate::jsv;
 use crate::skill::{load_skill_with, Workflow};
 use crate::store::{check_id, Runs, Store};
 use crate::template::{self, ArtifactRecord, Roots, Scope};
+use crate::workflow::{Authority, Command, Compare, Request};
 
 mod advance;
 mod create;
 mod gates;
 mod items;
+mod protected;
 mod recipe;
 mod reply;
 mod values;
@@ -125,6 +127,9 @@ type Mutation = (Instance, EventKind, Value);
 /// Runs workflow operations against one state directory.
 pub struct Runner {
     store: Box<dyn Runs>,
+    authority: Option<Box<dyn Authority>>,
+    protected_store: Option<Store>,
+    coordinates: Option<(String, u64, Option<Compare>)>,
     /// Where relative skill paths and artifacts are rooted; unknown for a
     /// host's own store.
     state_parent: Option<PathBuf>,
@@ -156,6 +161,9 @@ impl Runner {
         let root = template::resolve(&cwd, state_dir);
         let state_parent = root.parent().map_or_else(|| root.clone(), Path::to_owned);
         Self {
+            authority: None,
+            protected_store: Some(Store::new(root.clone())),
+            coordinates: None,
             store: Box::new(Store::new(root)),
             state_parent: Some(state_parent),
             cwd,
@@ -197,6 +205,7 @@ impl Runner {
     /// Keeps runs in `store` instead of the state directory.
     pub fn with_store(mut self, store: Box<dyn Runs>) -> Self {
         self.store = store;
+        self.protected_store = None;
         self.state_parent = None;
         self
     }
@@ -259,6 +268,9 @@ impl Runner {
     /// Reports a run.
     #[implements("FR-004-AC-1", "FR-004-AC-2")]
     pub fn status(&self, id: &str) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed(id, Command::Read);
+        }
         self.envelope(
             "status",
             self.store
@@ -301,12 +313,23 @@ impl Runner {
 
     /// Moves a run along a transition, or opens its human gate.
     pub fn advance(&self, id: &str, to: &str) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed(id, Command::Advance { to: to.into() });
+        }
         self.envelope("advance", self.try_advance(id, to))
     }
 
     /// Approves an open gate.
     #[implements("FR-006-AC-2", "FR-006-AC-3")]
     pub fn ack(&self, id: &str, input: &AckInput) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed(
+                id,
+                Command::Approve {
+                    token: input.token.clone(),
+                },
+            );
+        }
         let outcome = self.mutate(id, "openGates", |current| {
             let open = listed(current, "openGates")?;
             let Some(gate) = gate_with(open, "token", &input.token)? else {
@@ -345,6 +368,15 @@ impl Runner {
         answers: &Map<String, Value>,
         merge: bool,
     ) -> Envelope {
+        if self.coordinates.is_some() {
+            return self.governed(
+                id,
+                Command::Answer {
+                    interview: interview_id.into(),
+                    answers: answers.clone(),
+                },
+            );
+        }
         self.envelope(
             "record-answers",
             self.try_record_answers(
