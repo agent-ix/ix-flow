@@ -420,3 +420,21 @@ pub(crate) fn run(command: &str, argument: Option<&std::ffi::OsStr>, cwd: &Path)
         }
     })
 }
+
+#[cfg(test)]
+mod governed_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[trace("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
+    #[test]
+    fn raw_host_commit_cannot_write_while_protected_scope_is_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("governed.json"), "{").unwrap();
+        let request =
+            json!({"operation":"create","stateDir":".","instance":{"id":"demo","stateVersion":0}});
+        let error = commit(&request, dir.path()).unwrap_err();
+        assert_eq!(error.code, crate::error::ErrorCode::EvidenceUnknown);
+        assert!(!dir.path().join("instances/demo.json").exists());
+    }
+}

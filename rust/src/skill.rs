@@ -217,6 +217,17 @@ pub fn load_skill(root: &Path) -> Result<Vec<Workflow>> {
 
 /// [`load_skill`], asking `js` for the skill's JavaScript conditions.
 pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Workflow>> {
+    load_selected(root, js, None, false, None)
+}
+
+#[implements("FR-026-AC-7")]
+pub(crate) fn load_selected(
+    root: &Path,
+    js: &Rc<dyn Peer>,
+    selected: Option<&str>,
+    data_only: bool,
+    expected_hash: Option<&str>,
+) -> Result<Vec<Workflow>> {
     if !root.is_dir() {
         return Err(path_error(
             ErrorCode::SkillNotFound,
@@ -269,8 +280,6 @@ pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Work
         )
     })?;
     let directory = workflow_directory(root, relative, &skill_md)?;
-    let provider = read_declaration(metadata, root, &skill_md)?;
-    let script = load_scripts(root, provider.is_some(), js)?;
 
     let escapes = |path: &Path| {
         format_error(
@@ -326,10 +335,29 @@ pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Work
         })?;
         workflows.push(Workflow {
             pinned,
-            provider: provider.clone(),
-            script: script.clone(),
+            provider: None,
+            script: None,
             batch: None,
         });
+    }
+    if !data_only
+        && expected_hash.is_none_or(|hash| {
+            workflows.iter().any(|w| {
+                Some(w.pinned.def.name.as_str()) == selected && w.pinned.content_hash == hash
+            })
+        })
+        && !workflows.iter().any(|w| {
+            w.pinned.def.governance.is_some() && selected.is_none_or(|n| n == w.pinned.def.name)
+        })
+    {
+        let provider = read_declaration(metadata, root, &skill_md)?;
+        let script = load_scripts(root, provider.is_some(), js)?;
+        for workflow in &mut workflows {
+            if workflow.pinned.def.governance.is_none() {
+                workflow.provider = provider.clone();
+                workflow.script = script.clone();
+            }
+        }
     }
     Ok(workflows)
 }

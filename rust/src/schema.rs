@@ -613,12 +613,14 @@ fn refine_definition(issues: &mut Issues, def: &Map<String, Value>) {
     }
 }
 
+#[implements("FR-026-AC-7")]
 fn definition(issues: &mut Issues, value: &Value) {
     let shape = [
         "name",
         "version",
         "description",
         "initialPhase",
+        "governance",
         "phases",
         "transitions",
         "itemSchemas",
@@ -689,6 +691,7 @@ fn each(value: Option<&mut Value>, apply: impl Fn(&mut Value)) {
 
 /// A host's definition without the properties the runner does not read. The
 /// TypeScript runner does not validate these, so they must not stop a run.
+#[implements("FR-026-AC-7")]
 pub(crate) fn readable(mut value: Value) -> Value {
     keep(
         &mut value,
@@ -697,6 +700,7 @@ pub(crate) fn readable(mut value: Value) -> Value {
             "version",
             "description",
             "initialPhase",
+            "governance",
             "phases",
             "transitions",
             "itemSchemas",

@@ -8,7 +8,7 @@
         "authority": "agent-ix/ix-flow",
         "identity": "agent-ix/ix-flow/M72/workflow-witness",
         "document": "M72",
-        "formal_revision": 1
+        "formal_revision": 2
       }
     },
     "call": {

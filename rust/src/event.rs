@@ -18,6 +18,18 @@ pub const GENESIS_HASH: &str = "000000000000000000000000000000000000000000000000
 pub enum EventKind {
     /// A run was made.
     WorkflowCreated,
+    /// A protected reservation.
+    AdvanceRequested,
+    /// Run suspension.
+    WorkflowHeld,
+    /// Run resumption.
+    WorkflowResumed,
+    /// Run cancellation.
+    WorkflowCancelled,
+    /// Independently verified gate presentation.
+    GatePresented,
+    /// Expiry of a registered deadline.
+    GateExpired,
     /// A run moved to another phase.
     PhaseAdvanced,
     /// A human gate was opened.
@@ -43,6 +55,12 @@ impl EventKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WorkflowCreated => "workflow.created",
+            Self::AdvanceRequested => "phase.advance_requested",
+            Self::WorkflowHeld => "workflow.held",
+            Self::WorkflowResumed => "workflow.resumed",
+            Self::WorkflowCancelled => "workflow.cancelled",
+            Self::GatePresented => "gate.presented",
+            Self::GateExpired => "gate.expired",
             Self::PhaseAdvanced => "phase.advanced",
             Self::GateDeferred => "gate.deferred",
             Self::GateAcknowledged => "gate.acknowledged",

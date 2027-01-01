@@ -196,23 +196,9 @@ operating_contract:
       guard_mode: clause
       permitted_effects: []
       emitted_events: []
-    - id: M72-B22
-      operation: m72_b22
-      event: ix://agent-ix/ix-flow/E285
-      actor: workflow_reader
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: []
     - id: M72-B23
       operation: m72_b23
       event: ix://agent-ix/ix-flow/E504
-      actor: workflow_reader
-      guard_mode: clause
-      permitted_effects: []
-      emitted_events: []
-    - id: M72-B24
-      operation: m72_b24
-      event: ix://agent-ix/ix-flow/E285
       actor: workflow_reader
       guard_mode: clause
       permitted_effects: []
@@ -425,7 +411,7 @@ self.qualified_ExplicitDeadlineReached = true
 
 ### GExactRunCancelled
 
-The original M71 cancellation independently and positively applies to this exact original run and pending generation.
+The original M71 cancellation independently and positively applies to this exact original run and pending generation. Account against the current gate revision only. After an unapplied M71-B30 release, cancellation can settle the unchanged Proposed or Open gate while it remains the current generation. Any matching armed registration remains identifiable for its separate closure.
 
 ```filament
 self.qualified_ExactRunCancelled = true
@@ -433,7 +419,7 @@ self.qualified_ExactRunCancelled = true
 
 ### GExactOtherPhaseCommit
 
-The original M71 commit independently proves this exact pending transition has become inapplicable. A same-target string or missing evidence is insufficient.
+The original M71 commit independently proves that the exact pending Proposed or Open transition has become inapplicable. Require the current receipt of that generation, its original E505, a positive M71-B30 release before deferral, and the later E505 and E285 for a different transition from the same phase. The release fences all action on the original gate before a new advance can be admitted. Any intervening gate disposition, stale revision, same target or missing evidence disqualifies this branch.
 
 ```filament
 self.qualified_ExactOtherPhaseCommit = true
@@ -575,23 +561,11 @@ Record its same original cancellation disposition and invalidate any still-live 
 
 Pre: GExactRunCancelled
 
-### m72_b22
-
-Record the original affected gate and invalidate only its still-live token/deadline.
-
-Pre: GExactOtherPhaseCommit
-
 ### m72_b23
 
 Record its same original cancellation disposition and invalidate any still-live token. Close the matching original clock if present.
 
 Pre: GExactRunCancelled
-
-### m72_b24
-
-Record the original affected gate and invalidate only its still-live token/deadline.
-
-Pre: GExactOtherPhaseCommit
 
 ### m72_b25
 
@@ -644,9 +618,7 @@ Pre: GExactConsumingPhase
 | Open | Superseded | m72_b19 | GExactRunCancelled | |
 | Open | Superseded | m72_b20 | GExactOtherPhaseCommit | |
 | Deferred | Superseded | m72_b21 | GExactRunCancelled | |
-| Deferred | Superseded | m72_b22 | GExactOtherPhaseCommit | |
 | AwaitingAcknowledgement | Superseded | m72_b23 | GExactRunCancelled | |
-| AwaitingAcknowledgement | Superseded | m72_b24 | GExactOtherPhaseCommit | |
 | Acknowledged | Acknowledged | m72_b25 | GExactConsumingPhase | |
 | AutoAcknowledged | AutoAcknowledged | m72_b26 | GExactConsumingPhase | |
 
@@ -677,6 +649,8 @@ stateDiagram-v2
 ```
 
 ## Admission and one live generation
+
+SWM-1702 and SWM-1703 retire bindings B22 and B24 without reusing their IDs. Once E286 commits, M71-B30 can no longer release the original advance as definitely unapplied. A second transition cannot displace that still-live generation. Original refusal and expiry are already terminal. Only E504 can supersede Deferred or AwaitingAcknowledgement. A late E285 cannot change an earlier decision.
 
 Only an independently read original durable M71 E505 can admit Proposed. Verify the original run, approved definition identity and revision, source and target transition, invoking authority, original operation and predecessor revision against the original M71 reservation. Record exactly one gate generation tied to this same pending transition and original key. Identical replay returns the original protected result. A different request while an affected generation is live cannot mint another gate or token. Only an authorized caller can read the sensitive token reference. No qualified reservation means no admission.
 
@@ -747,8 +721,6 @@ The numbered adapter inputs remain attributable to their exact owner. Validated 
 | M72-B19 | T12 | Open | E504 | Superseded | — |
 | M72-B20 | T12 | Open | E285 | Superseded | — |
 | M72-B21 | T12 | Deferred | E504 | Superseded | — |
-| M72-B22 | T12 | Deferred | E285 | Superseded | — |
 | M72-B23 | T12 | AwaitingAcknowledgement | E504 | Superseded | — |
-| M72-B24 | T12 | AwaitingAcknowledgement | E285 | Superseded | — |
 | M72-B25 | T15 | Acknowledged | E285 | Acknowledged | — |
 | M72-B26 | T15 | AutoAcknowledged | E285 | AutoAcknowledged | — |

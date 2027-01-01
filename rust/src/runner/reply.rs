@@ -44,7 +44,7 @@ fn failure(command: &'static str, error: CoreError) -> Envelope {
 
 /// A payload that is itself a run adds its gates, definition hash and
 /// gate-aware next actions.
-#[implements("FR-011-AC-3")]
+#[implements("FR-011-AC-3", "FR-026-AC-8")]
 fn complete(command: &'static str, outcome: Outcome) -> Result<Envelope> {
     let data = encode(&outcome.data)?;
     let run = run_of(&data);
@@ -73,7 +73,36 @@ fn complete(command: &'static str, outcome: Outcome) -> Result<Envelope> {
         description: "Retry the deferred transition after acknowledgement.",
         required_for: None,
     };
-    let next_actions = if let Some(gate) = first("openGates") {
+    let next_actions = if data.get("binding").is_some() && data.get("lifecycle").is_some() {
+        let args = format!(
+            "--request-key <key> --expected-revision {}",
+            data["stateVersion"]
+        );
+        if let Some(gate) = first("openGates") {
+            let token = of(&gate, "token");
+            let required_for = Some(format!("advance to {}", of(&gate, "to")));
+            let compare = data["gate"].to_string().replace('\'', "'\"'\"'");
+            vec![
+                NextAction {
+                    command: format!("ix-flow ack {id} {token} {args} --gate-compare '{compare}'"),
+                    description: "Approve as the independently authenticated human.",
+                    required_for: required_for.clone(),
+                },
+                NextAction {
+                    command: format!(
+                        "ix-flow refuse {id} {token} <reason> {args} --gate-compare '{compare}'"
+                    ),
+                    description: "Refuse as the independently authenticated human.",
+                    required_for,
+                },
+            ]
+        } else {
+            vec![NextAction {
+                command: format!("ix-flow status {id} {args}"),
+                ..status()
+            }]
+        }
+    } else if let Some(gate) = first("openGates") {
         let to = of(&gate, "to");
         vec![
             NextAction {

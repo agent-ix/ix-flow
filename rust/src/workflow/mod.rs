@@ -1,0 +1,659 @@
+//! Governed execution. Only the embedding supplies authority. Client commands
+//! carry references and expected coordinates, never an authenticated verdict.
+use crate::definition::{Definition, GateMode, Pinned};
+use crate::error::{CoreError, ErrorCode, Result};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod gate;
+mod input;
+mod ledger;
+mod receipt;
+mod run;
+mod selection;
+pub(crate) use gate::{local_gate, matches_reference, Route};
+pub(crate) use ledger::{check_local, execute};
+pub(crate) use run::edge;
+
+/// The approved workflow binding. Only the definition reader constructs this.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Policy {
+    format: u8,
+    revision: String,
+    participants: BTreeSet<Principal>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    bootstrap: Option<String>,
+    edges: BTreeMap<String, Rule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Rule {
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    human: Option<Principal>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    automatic: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    deadline: Option<String>,
+    #[serde(default)]
+    prerequisites: BTreeSet<Prerequisite>,
+    #[serde(default)]
+    evaluators: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum Prerequisite {
+    Seed(String),
+    Link {
+        kind: String,
+        source: String,
+        target: String,
+    },
+    Interview(String),
+}
+
+#[implements("FR-026-AC-4")]
+fn instant(s: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(s).is_ok_and(|t| {
+        t.to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            == s
+    })
+}
+
+impl Policy {
+    #[implements("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-7")]
+    pub(crate) fn check(&self, def: &Definition) -> bool {
+        let mut phases = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        self.format == 1
+            && !self.revision.trim().is_empty()
+            && !self.participants.is_empty()
+            && self.participants.iter().all(Principal::valid)
+            && self
+                .bootstrap
+                .as_ref()
+                .is_none_or(|name| def.is_system_owned(name))
+            && def.phases.iter().all(|p| phases.insert(&p.name))
+            && self.edges.len() == def.transitions.len()
+            && def.transitions.iter().all(|e| {
+                let Some(rule) = self.edges.get(&e.key()) else {
+                    return false;
+                };
+                keys.insert(e.key())
+                    && def.phases.iter().any(|p| p.name == e.from && !p.terminal)
+                    && match e.default_gate {
+                        GateMode::Hitl => {
+                            rule.human.as_ref().is_some_and(Principal::valid)
+                                && rule.automatic.is_none()
+                                && rule.deadline.as_deref().is_none_or(instant)
+                        }
+                        GateMode::Auto | GateMode::FullAuto => {
+                            rule.human.is_none()
+                                && rule.deadline.is_none()
+                                && rule
+                                    .automatic
+                                    .as_ref()
+                                    .is_some_and(|p| !p.trim().is_empty())
+                        }
+                    }
+                    && e.invariants.iter().all(|name| {
+                        rule.evaluators
+                            .get(name)
+                            .is_some_and(|id| !id.trim().is_empty())
+                    })
+                    && rule.prerequisites.iter().all(|p| match p {
+                        Prerequisite::Seed(k) => def.is_system_owned(k),
+                        Prerequisite::Link {
+                            kind,
+                            source,
+                            target,
+                        } => {
+                            def.link_schemas.contains_key(kind)
+                                && !source.is_empty()
+                                && !target.is_empty()
+                        }
+                        Prerequisite::Interview(k) => {
+                            def.interviews.as_ref().is_some_and(|v| v.contains_key(k))
+                        }
+                    })
+            })
+    }
+}
+
+/// Gate coordinates read from a previous protected response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compare {
+    /// Original E505 request key.
+    pub advance: String,
+    /// Never reused within this run.
+    pub generation: u64,
+    /// Current gate revision.
+    pub revision: u64,
+}
+
+/// Exact operation offered to the owning controller. Internal continuations
+/// have their own request keys and always reference an existing reservation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Admit an original invocation.
+    Create,
+    /// Activate when no bootstrap is required.
+    Activate,
+    /// Supply the declared bootstrap or supplemental seed.
+    Seed {
+        /// Declared item type.
+        kind: String,
+        /// Item with a stable ID.
+        item: Map<String, Value>,
+    },
+    /// Add a participant item.
+    Add {
+        /// Declared type.
+        kind: String,
+        /// Item with a stable ID.
+        item: Map<String, Value>,
+    },
+    /// Merge an item patch.
+    Update {
+        /// Declared type.
+        kind: String,
+        /// Existing item.
+        id: String,
+        /// Fields to change.
+        patch: Map<String, Value>,
+    },
+    /// Link existing scoped items.
+    Link {
+        /// Declared relationship.
+        kind: String,
+        /// Source item ID.
+        source: String,
+        /// Target item ID.
+        target: String,
+    },
+    /// Merge validated answers.
+    Answer {
+        /// Declared interview.
+        interview: String,
+        /// Exact proposed responses.
+        answers: Map<String, Value>,
+    },
+    /// Reserve a declared advance.
+    Advance {
+        /// Target phase.
+        to: String,
+    },
+    /// Admit one generation from the committed E505.
+    Propose,
+    /// Reevaluate original prerequisites.
+    Evaluate,
+    /// Apply the declared gate mode.
+    Decide,
+    /// Independently verified presentation.
+    Present {
+        /// Application reference.
+        token: String,
+    },
+    /// Approve the pending gate.
+    Approve {
+        /// Application reference.
+        token: String,
+    },
+    /// Decline the pending gate.
+    Refuse {
+        /// Application reference.
+        token: String,
+        /// Required explanation.
+        reason: String,
+    },
+    /// Register the original deadline.
+    Arm,
+    /// Offer a registered deadline to M72.
+    Due,
+    /// Retire the original registration.
+    Close,
+    /// Project an existing M72 decision to M71.
+    Observe,
+    /// Compare and consume the original settled gate.
+    Commit,
+    /// Project parent cancellation, displacement or consumption to M72.
+    Account,
+    /// Resume original reconciliation without redispatch.
+    Recover,
+    /// Suspend a run without moving its phase.
+    Hold {
+        /// Reason for suspension.
+        cause: String,
+        /// Exact release condition.
+        condition: String,
+    },
+    /// Release the original hold.
+    Resume {
+        /// Original hold key.
+        hold: String,
+    },
+    /// End a run.
+    Cancel {
+        /// Required explanation.
+        reason: String,
+    },
+    /// Read a scoped current projection.
+    Read,
+    /// Resolve the steps of an enrolled recipe for the native runner.
+    Recipe {
+        /// Exact recipe in the pinned definition.
+        name: String,
+    },
+}
+
+/// Client-supplied coordinates. A command cannot enroll itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Scoped run identity.
+    pub run: String,
+    /// Issuer-scoped original key.
+    pub key: String,
+    /// Expected M71 revision.
+    pub revision: u64,
+    /// Exact original gate when applicable.
+    pub gate: Option<Compare>,
+    /// Original operation.
+    pub command: Command,
+}
+
+/// Versioned assignment coordinates from the invoking owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    /// Role definition and revision.
+    pub role: (String, String),
+    /// Task kind and revision.
+    pub task: (String, String),
+    /// Case kind, identity and revision.
+    pub case: (String, String, String),
+    /// Current assignment and ownership epoch.
+    pub assignment: (String, u64),
+}
+
+/// External consumers receive scoped readback only. The owner binds the
+/// assignment or initiating duty to this invocation before supplying the cut.
+#[derive(Debug, Clone)]
+pub enum Consumer {
+    /// M29, Board assignment readback.
+    Board(Assignment),
+    /// M68, initiating duty and original invocation.
+    Duty(String, String),
+    /// M70, assurance receipt observation.
+    Assurance,
+    /// M76, qualification receipt observation.
+    Qualification,
+}
+
+/// A principal is meaningful only inside its issuing identity domain.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Principal {
+    /// Independent identity domain.
+    pub issuer: String,
+    /// Local identity within that domain.
+    pub id: String,
+}
+impl Principal {
+    fn valid(&self) -> bool {
+        !self.issuer.trim().is_empty() && !self.id.trim().is_empty()
+    }
+}
+
+/// The independently verified origin of one guard input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proof {
+    /// Exact issuing machine.
+    pub authority: String,
+    /// Immutable reference in this operation's evidence cut.
+    pub reference: String,
+}
+
+/// Qualified owner capability for one control in this scope.
+#[derive(Debug, Clone)]
+pub enum Capability {
+    /// Disabled, with the governing evidence.
+    Disabled(String),
+    /// Owner approval and deployed implementation revision.
+    Enabled {
+        /// Effective implementation pin.
+        implementation: String,
+        /// Owner-approved capability evidence.
+        approval: String,
+    },
+}
+
+/// Independent provider outcome for the exact operation and projected input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verdict {
+    /// Approved evaluator identity and revision.
+    pub evaluator: String,
+    /// Canonical digest of the permitted data projection.
+    pub input: String,
+    /// Positive or negative verdict.
+    pub passed: bool,
+    /// Issuing provider's original record.
+    pub receipt: String,
+}
+
+/// Independently authenticated facts scoped by the owner to one original
+/// request, acquired together. This type has no wire decoder.
+#[derive(Debug, Clone)]
+pub struct Cut {
+    /// Absolute canonical state directory pinned by the deployment.
+    pub root: std::path::PathBuf,
+    /// Owner-authenticated grant for this exact actor and original request.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this exact request.
+    pub cause: Proof,
+    /// Authenticated original request, independently looked up by key.
+    pub original: Request,
+    /// Board invocation and immutable effect intent.
+    pub invocation: String,
+    /// Exact approved definition.
+    pub definition_hash: String,
+    /// Principal authenticated by the issuing owner.
+    pub principal: String,
+    /// Actual actor type.
+    pub actor: crate::event::ActorKind,
+    /// Applicable machine role.
+    pub role: String,
+    /// Identity of the source issuing this operation.
+    pub issuer: String,
+    /// Invocation's original assignment when applicable.
+    pub assignment: Option<Assignment>,
+    /// Independent current assignment read.
+    pub current_assignment: Option<Assignment>,
+    /// Independent observation scope. Never qualifies as a decision.
+    pub consumer: Option<Consumer>,
+    /// Approved common contract and revision for each machine.
+    pub contracts: BTreeMap<String, (String, String)>,
+    /// Independently attributed evidence, indexed by declared fact.
+    pub facts: BTreeMap<String, Proof>,
+    /// Exact scoped authorization, absent if unverified.
+    pub permitted: Option<bool>,
+    /// Current right to read this command's result.
+    pub read: bool,
+    /// Additional right for sensitive gate references.
+    pub read_token: bool,
+    /// Human action, independent of any presenter or relay.
+    pub human: Option<Principal>,
+    /// Delivered principal, exact reference and verified next actions.
+    pub presentation: Option<(Principal, String, Vec<String>)>,
+    /// Effective configured rule and eligible evidence.
+    pub automatic: Option<String>,
+    /// Scoped control qualification for this operation.
+    pub capability: Option<Capability>,
+    /// Scoped original resume condition independently established.
+    pub cleared: Option<String>,
+    /// Verified delegation from the hold owner.
+    pub delegate_for: Option<Principal>,
+    /// Original effect custody, absent if unresolved.
+    pub custody: Option<Custody>,
+    /// Attributable immutable evaluator receipts.
+    pub verdicts: BTreeMap<String, Verdict>,
+    /// Authorized runner clock instance and source revision.
+    pub clock: Option<(String, String)>,
+    /// Verified waiting registration for this exact cut, if applicable.
+    pub wait: Option<Wait>,
+}
+
+impl Cut {
+    fn identity(&self) -> Principal {
+        Principal {
+            issuer: self.issuer.clone(),
+            id: self.principal.clone(),
+        }
+    }
+}
+
+/// Receipt for the original effect set, including a verified empty set.
+#[derive(Debug, Clone)]
+pub enum Custody {
+    /// All original scopes settled, including execution evidence.
+    Settled(String),
+    /// Final authoritative non-application, with no possible late effect.
+    NeverApplied(String),
+    /// Retained by this named owner under a qualified cancellation disposition.
+    Retained(String, String),
+}
+
+/// Verified registered resume at the current scope.
+#[derive(Debug, Clone, Serialize)]
+pub struct Wait {
+    /// Resume event.
+    pub event: String,
+    /// Resuming authority.
+    pub owner: String,
+    /// Exact case.
+    pub case: String,
+    /// Session generation.
+    pub generation: u64,
+}
+
+/// Holding this guard must serialize all applicable owner changes through
+/// protected persistence and disclosure. Clock reads are local and attributed.
+pub trait Fence {
+    /// Stable authenticated view, including policy and current disclosure rights.
+    fn cut(&self) -> &Cut;
+    /// Authorized UTC millisecond sample taken at selection.
+    fn now(&self) -> Result<String>;
+}
+
+/// An enrolled deployment must fence all live authorities together. Return an
+/// error when that guarantee is unavailable. Never construct facts from flags.
+pub trait Authority {
+    /// Acquire an owner guard for this operation from independent original records.
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+enum State {
+    Created,
+    Active,
+    AwaitingInput,
+    Advancing,
+    AwaitingGate,
+    Held,
+    Completed,
+    Cancelled,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+enum GateState {
+    Proposed,
+    Open,
+    Deferred,
+    AwaitingAcknowledgement,
+    Acknowledged,
+    AutoAcknowledged,
+    Refused,
+    Expired,
+    Superseded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reservation {
+    key: String,
+    from: String,
+    to: String,
+    predecessor: u64,
+    e505: String,
+    generation: u64,
+    observed: Option<String>,
+    supplemental: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Gate {
+    compare: Compare,
+    state: GateState,
+    original: Reservation,
+    token: Option<String>,
+    deferred: Option<String>,
+    presented: Option<String>,
+    outcome: Option<String>,
+    deadline: Option<String>,
+    clock: Option<(String, String)>,
+    registration: Option<String>,
+    closed: Option<String>,
+    evaluated: Option<String>,
+    missing: BTreeSet<Prerequisite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    id: String,
+    definition: String,
+    invocation: String,
+    assignment: Option<Assignment>,
+    revision: u64,
+    state: State,
+    phase: String,
+    pending: Option<Reservation>,
+    generation: u64,
+    gate: Option<Gate>,
+    hold: Option<(String, Principal, String)>,
+    obligation: Option<String>,
+    missing: Vec<String>,
+    items: BTreeMap<String, BTreeMap<String, Map<String, Value>>>,
+    links: BTreeSet<Prerequisite>,
+    answers: BTreeMap<String, Map<String, Value>>,
+    committed: Option<(Reservation, String)>,
+    cancellation: Option<String>,
+}
+
+impl Run {
+    #[implements("FR-026-AC-6")]
+    fn compare(&self) -> Option<Compare> {
+        self.gate.as_ref().map(|g| g.compare.clone()).or_else(|| {
+            self.pending.as_ref().map(|p| Compare {
+                advance: p.key.clone(),
+                generation: p.generation,
+                revision: 0,
+            })
+        })
+    }
+    fn pending(&self) -> Result<&Reservation> {
+        self.pending.as_ref().ok_or_else(|| unknown("E505"))
+    }
+    fn gate(&self) -> Result<&Gate> {
+        self.gate.as_ref().ok_or_else(|| unknown("M72-GateBinding"))
+    }
+    #[implements("FR-026-AC-2", "FR-026-AC-3")]
+    fn current_gate(&self) -> Result<&Gate> {
+        let g = self.gate()?;
+        let p = self.pending()?;
+        if g.compare.generation != p.generation
+            || g.compare.advance != p.key
+            || !g.original.same(p)
+            || self.phase != p.from
+        {
+            return Err(unknown("E505"));
+        }
+        Ok(g)
+    }
+}
+impl Reservation {
+    #[implements("FR-026-AC-6")]
+    fn same(&self, b: &Self) -> bool {
+        self.key == b.key
+            && self.from == b.from
+            && self.to == b.to
+            && self.e505 == b.e505
+            && self.predecessor == b.predecessor
+            && self.generation == b.generation
+    }
+}
+struct Context<'a> {
+    request: &'a Request,
+    cut: &'a Cut,
+    pinned: &'a Pinned,
+    policy: &'a Policy,
+    now: &'a str,
+    id: &'a str,
+    gate_reference: &'a str,
+    previous: &'a str,
+}
+
+impl Context<'_> {
+    #[implements("FR-026-AC-2")]
+    fn edge(&self, from: &str, to: &str) -> Result<(&crate::definition::Transition, &Rule)> {
+        let edge = run::edge(&self.pinned.def, from, to)
+            .ok_or_else(|| error(ErrorCode::TransitionNotFound))?;
+        Ok((
+            edge,
+            self.policy
+                .edges
+                .get(&edge.key())
+                .ok_or_else(|| unknown("policy"))?,
+        ))
+    }
+    #[implements("FR-026-AC-7")]
+    fn require(&self, role: &str) -> Result<()> {
+        if self.cut.role != role || self.cut.permitted != Some(true) {
+            return Err(blocked());
+        }
+        Ok(())
+    }
+}
+
+fn error(code: ErrorCode) -> CoreError {
+    CoreError::new(code, code.as_str(), json!({}))
+}
+pub(crate) fn unknown(fact: &str) -> CoreError {
+    CoreError::new(
+        ErrorCode::EvidenceUnknown,
+        "unverified workflow evidence",
+        json!({"fact":fact}),
+    )
+}
+pub(crate) fn blocked() -> CoreError {
+    error(ErrorCode::WorkflowBlocked)
+}
+fn bump(x: u64) -> Result<u64> {
+    x.checked_add(1).ok_or_else(|| unknown("revision"))
+}
+fn encode<T: Serialize>(x: &T) -> Result<Value> {
+    serde_json::to_value(x).map_err(|e| CoreError::command_failed(e.to_string()))
+}
+fn digest<T: Serialize>(x: &T) -> Result<String> {
+    Ok(crate::event::sha256_hex(
+        crate::json::canonical(&encode(x)?).as_bytes(),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

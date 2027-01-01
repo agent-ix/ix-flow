@@ -137,7 +137,7 @@ impl Runner {
         Ok(reply.as_bool() == Some(true))
     }
 
-    #[implements("FR-005-AC-1", "FR-005-AC-2", "FR-005-AC-3")]
+    #[implements("FR-005-AC-1", "FR-005-AC-2", "FR-005-AC-3", "FR-026-AC-8")]
     pub(super) fn check_transition<'a>(
         &self,
         workflow: &'a Workflow,
@@ -147,10 +147,8 @@ impl Runner {
         let def = &workflow.pinned.def;
         let (id, from) = (instance.text("id"), instance.text("phase"));
         let phase = instance.get("phase").and_then(Value::as_str);
-        let transition = def
-            .transitions
-            .iter()
-            .find(|t| Some(t.from.as_str()) == phase && t.to == to)
+        let transition = phase
+            .and_then(|source| crate::workflow::edge(def, source, to))
             .ok_or_else(|| {
                 let target = Value::from(to);
                 CoreError::new(

@@ -55,6 +55,17 @@ impl ErrorCode {
             | Self::TemplateWriteFailed => Outcome::Internal,
             Self::InstanceIdInvalid | Self::JsonObjectRequired => Outcome::Invalid,
             Self::DefinitionHashMismatch
+            | Self::EvidenceUnknown
+            | Self::WorkflowBlocked
+            | Self::WorkflowAmbiguousMove
+            | Self::WorkflowKeyConflict
+            | Self::WorkflowControlDenied
+            | Self::WorkflowControlAuthorityUnverified
+            | Self::WorkflowControlUnsupported
+            | Self::WorkflowControlCapabilityUnverified
+            | Self::WorkflowControlInapplicable
+            | Self::WorkflowControlCustodyPending
+            | Self::WorkflowControlKeyConflict
             | Self::DefinitionNotFound
             | Self::DefinitionSchemaInvalid
             | Self::DefinitionYamlParseFailed
@@ -96,6 +107,17 @@ impl ErrorCode {
 }
 
 error_codes! {
+    EvidenceUnknown => "workflow_evidence_unknown",
+    WorkflowBlocked => "workflow_blocked",
+    WorkflowAmbiguousMove => "workflow_ambiguous_move",
+    WorkflowKeyConflict => "workflow_key_conflict",
+    WorkflowControlDenied => "workflow_control_denied",
+    WorkflowControlAuthorityUnverified => "workflow_control_authority_unverified",
+    WorkflowControlUnsupported => "workflow_control_unsupported",
+    WorkflowControlCapabilityUnverified => "workflow_control_capability_unverified",
+    WorkflowControlInapplicable => "workflow_control_inapplicable",
+    WorkflowControlCustodyPending => "workflow_control_custody_pending",
+    WorkflowControlKeyConflict => "workflow_control_key_conflict",
     CommandFailed => "workflow_command_failed",
     DefinitionHashMismatch => "definition_hash_mismatch",
     DefinitionNotFound => "definition_not_found",

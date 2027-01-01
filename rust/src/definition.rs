@@ -35,7 +35,9 @@ impl GateMode {
 }
 
 /// Keeps an explicit `null` from reading as an absent field.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
     T::deserialize(de).map(Some)
 }
 
@@ -299,6 +301,13 @@ pub struct Recipe {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Definition {
+    /// Optional protected workflow declaration.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub governance: Option<crate::workflow::Policy>,
     /// Workflow name.
     pub name: String,
     /// Workflow version.
@@ -374,10 +383,13 @@ pub struct Pinned {
 }
 
 /// Validates a definition and pins its content hash.
-#[implements("FR-014-AC-1", "FR-014-AC-4")]
+#[implements("FR-014-AC-1", "FR-014-AC-4", "FR-026-AC-7")]
 pub fn parse_definition(value: Value) -> Result<Pinned, String> {
     schema::check(&value)?;
     let def: Definition = json::typed(value)?;
+    if def.governance.as_ref().is_some_and(|p| !p.check(&def)) {
+        return Err("invalid workflow governance".to_owned());
+    }
     let hashable = serde_json::to_value(&def).map_err(|e| e.to_string())?;
     let content_hash = sha256_hex(json::canonical(&hashable).as_bytes());
     Ok(Pinned {

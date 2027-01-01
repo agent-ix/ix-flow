@@ -265,7 +265,7 @@ fn answered(value: Option<&Value>, kind: QuestionType) -> bool {
 }
 
 /// `Err` carries the missing keys, the observed count and the required count.
-fn completeness(
+pub(crate) fn completeness(
     interview: &Interview,
     answers: &Map<String, Value>,
 ) -> std::result::Result<(), (Vec<String>, u64, Value)> {

@@ -1,0 +1,1080 @@
+//! One writer and one durable history for both machines. The current run and
+//! gate are the last committed snapshot for that run, never a second cache.
+use super::*;
+use crate::event::{verify_chain, Event, GENESIS_HASH};
+use crate::instance::Instance;
+use crate::store::{self, Store};
+use receipt::Move;
+use std::fs::{self, File};
+use std::io;
+use std::path::Path;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refusal {
+    code: String,
+    message: String,
+    details: Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    request: Request,
+    issuer: String,
+    principal: String,
+    authorization: Proof,
+    cause: Proof,
+    evaluators: BTreeMap<String, Verdict>,
+    // Delayed accounting applies to the exact prior receipt. The current
+    // run and the actual disposition of that generation remain immutable.
+    accounted: Option<Gate>,
+    invocation: String,
+    assignment: Option<Assignment>,
+    definition_hash: String,
+    original: String,
+    at: String,
+    definition: Option<Definition>,
+    evidence: BTreeMap<String, Proof>,
+    input: Option<input::Qualified>,
+    row: String,
+    run: Option<Run>,
+    event: Option<Event>,
+    refusal: Option<Refusal>,
+    previous: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ledger {
+    version: u8,
+    head: String,
+    records: Vec<Record>,
+}
+
+fn io(e: io::Error) -> CoreError {
+    CoreError::command_failed(e.to_string())
+}
+
+impl Ledger {
+    #[implements("FR-026-AC-6")]
+    fn open(root: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> Result<Self> {
+        let path = root.join("governed.json");
+        if path.is_symlink() {
+            return Err(unknown("ledger location"));
+        }
+        let bytes = match fs::read(&path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    version: 1,
+                    head: GENESIS_HASH.into(),
+                    records: Vec::new(),
+                })
+            }
+            Err(e) => return Err(io(e)),
+        };
+        let ledger: Self = serde_json::from_slice(&bytes).map_err(|_| unknown("ledger format"))?;
+        ledger.verify()?;
+        File::open(&path).and_then(|f| f.sync_all()).map_err(io)?;
+        sync(root).map_err(io)?;
+        if fs::read(path).map_err(io)? != bytes {
+            return Err(unknown("ledger head"));
+        }
+        Ok(ledger)
+    }
+    #[implements("FR-026-AC-6")]
+    fn verify(&self) -> Result<()> {
+        if self.version != 1 || self.records.is_empty() {
+            return Err(unknown("ledger version"));
+        }
+        let mut previous = GENESIS_HASH.to_owned();
+        let mut keys = BTreeSet::new();
+        let mut invocations = BTreeSet::new();
+        let mut originals = BTreeMap::new();
+        let mut accounted = BTreeSet::new();
+        let mut consumed = BTreeSet::new();
+        let mut heads = BTreeMap::<&str, &Run>::new();
+        let mut events = BTreeMap::<&str, Vec<Value>>::new();
+        for (index, record) in self.records.iter().enumerate() {
+            let q = &record.request;
+            provenance(q, &record.issuer, &record.authorization, &record.cause)?;
+            for (name, verdict) in &record.evaluators {
+                run::verify_verdict(&record.evidence, name, verdict)?;
+            }
+            if record.previous != previous
+                || !keys.insert((&record.issuer, &q.key))
+                || record.original.is_empty()
+            {
+                return Err(unknown("original record"));
+            }
+            previous = digest(record)?;
+            if record.refusal.is_some() {
+                if record.event.is_some() || record.run.is_some() {
+                    return Err(unknown("refusal"));
+                }
+                continue;
+            }
+            let r = record.run.as_ref().ok_or_else(|| unknown("run"))?;
+            if q.run != r.id
+                || record.invocation != r.invocation
+                || record.assignment != r.assignment
+                || record.definition_hash != r.definition
+            {
+                return Err(unknown("run identity"));
+            }
+            if let Some(prior) = heads.insert(&q.run, r) {
+                if q.command == Command::Account {
+                    let id = gate_source(&record.evidence)?;
+                    let source = originals
+                        .get(id)
+                        .copied()
+                        .ok_or_else(|| unknown("original gate receipt"))?;
+                    let historical = accounting_view(prior, q, source, &self.records[..index])?;
+                    let view = historical.as_ref().unwrap_or(prior);
+                    let mut expected = view.gate()?.clone();
+                    let n = gate::account(view, &mut expected)?;
+                    expected.compare.revision = bump(expected.compare.revision)?;
+                    let fact = if n.is_multiple_of(2) { "E285" } else { "E504" };
+                    let mut live = prior.clone();
+                    if historical.is_none() {
+                        live.gate = Some(expected.clone());
+                    }
+                    if r != &live
+                        || record.event.is_some()
+                        || record.accounted.as_ref() != historical.as_ref().map(|_| &expected)
+                        || expected.state != GateState::Superseded
+                        || record.row != selection::Binding::gate(n)?.id()
+                        || consumed.contains(expected.original.e505.as_str())
+                        || !accounted.insert(expected.original.e505.clone())
+                        || record.evidence.get(fact).is_none_or(|e| {
+                            e.authority != "M71" || Some(&e.reference) != expected.outcome.as_ref()
+                        })
+                    {
+                        return Err(unknown("delayed accounting"));
+                    }
+                } else if record.accounted.is_some() || prior.compare() != q.gate {
+                    return Err(unknown("gate compare"));
+                }
+                if prior.definition != r.definition
+                    || prior.invocation != r.invocation
+                    || prior.revision != q.revision
+                    || r.revision
+                        != if record.row.starts_with("M71-") {
+                            bump(prior.revision)?
+                        } else {
+                            prior.revision
+                        }
+                {
+                    return Err(unknown("run revision"));
+                }
+                if record.row.starts_with("M72-")
+                    && record.row != "M72-admission"
+                    && record.accounted.is_none()
+                    && r.gate()?.compare.revision != bump(prior.gate()?.compare.revision)?
+                {
+                    return Err(unknown("gate revision"));
+                }
+            } else if record.row != "M71-admission"
+                || !invocations.insert(&r.invocation)
+                || !matches!(q.command, Command::Create)
+                || r.revision != 0
+                || r.state != State::Created
+                || digest(
+                    record
+                        .definition
+                        .as_ref()
+                        .ok_or_else(|| unknown("definition"))?,
+                )? != r.definition
+            {
+                return Err(unknown("genesis"));
+            }
+            if let Some(e) = &record.event {
+                if e.id != record.original
+                    || e.ts != record.at
+                    || e.actor.id != record.principal
+                    || e.payload["authority_reference"]
+                        != json!({"kind":"authority","issuer":record.authorization.authority,"issued_id":record.authorization.reference})
+                    || e.payload["causation_event_id"]
+                        != json!({"kind":"event","issuer":record.cause.authority,"issued_id":record.cause.reference})
+                    || e.payload["event_id"]["issued_id"] != e.id
+                    || e.payload["correlation_id"] != r.invocation
+                {
+                    return Err(unknown("occurrence"));
+                }
+                events.entry(&q.run).or_default().push(encode(e)?);
+            }
+            if originals.insert(record.original.as_str(), record).is_some() {
+                return Err(unknown("duplicate receipt"));
+            }
+            verify_joins(r, &originals)?;
+            if let Some((p, _)) = &r.committed {
+                consumed.insert(p.e505.as_str());
+            }
+        }
+        if self.head != previous {
+            return Err(unknown("ledger head"));
+        }
+        for chain in events.values() {
+            if !verify_chain(chain)?.ok {
+                return Err(unknown("FR-013"));
+            }
+        }
+        Ok(())
+    }
+    fn current(&self, id: &str) -> Option<&Run> {
+        self.records
+            .iter()
+            .rev()
+            .filter(|x| x.request.run == id)
+            .find_map(|x| x.run.as_ref())
+    }
+    fn original(&self, q: &Request, cut: &Cut) -> Option<&Record> {
+        self.records
+            .iter()
+            .find(|x| x.issuer == cut.issuer && x.request.key == q.key)
+    }
+    #[implements("FR-026-AC-6")]
+    fn append(
+        &mut self,
+        root: &Path,
+        record: Record,
+        sync: &dyn Fn(&Path) -> io::Result<()>,
+    ) -> Result<()> {
+        self.head = digest(&record)?;
+        self.records.push(record);
+        self.verify()?;
+        let bytes = serde_json::to_vec(self).map_err(|_| unknown("ledger encoding"))?;
+        // Verify that what we are about to publish can be read back.
+        serde_json::from_slice::<Self>(&bytes)
+            .map_err(|_| unknown("ledger format"))?
+            .verify()?;
+        store::replace(&root.join("governed.json"), &bytes, true)?;
+        sync(root).map_err(io)
+    }
+}
+
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn gate_source(facts: &BTreeMap<String, Proof>) -> Result<&str> {
+    facts
+        .get("M72-GateBinding")
+        .filter(|p| p.authority == "M72")
+        .map(|p| p.reference.as_str())
+        .ok_or_else(|| unknown("M72-GateBinding"))
+}
+
+/// A delayed pending view is reconstructed from the independently named
+/// M72 receipt at the current M71 cut. Never install it as the active gate.
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn accounting_view(
+    current: &Run,
+    q: &Request,
+    source: &Record,
+    history: &[Record],
+) -> Result<Option<Run>> {
+    let old = source
+        .run
+        .as_ref()
+        .ok_or_else(|| unknown("pending gate receipt"))?;
+    let g = old.current_gate()?;
+    if q.command != Command::Account
+        || q.gate.as_ref() != Some(&g.compare)
+        || !source.row.starts_with("M72-")
+        || source.accounted.is_some()
+        || current.id != old.id
+        || current.definition != old.definition
+        || current.invocation != old.invocation
+        || current.revision < old.revision
+    {
+        return Err(unknown("displaced gate"));
+    }
+    // An earlier pending snapshot is never authority over the actual head.
+    // A spent or deferred gate cannot qualify for an unapplied B30 release.
+    let head = history
+        .iter()
+        .rev()
+        .filter_map(|rec| rec.run.as_ref())
+        .filter(|run| run.id == current.id)
+        .filter_map(|run| run.gate.as_ref())
+        .find(|gate| gate.original.same(&g.original));
+    if head != Some(g) {
+        return Err(unknown("current gate revision"));
+    }
+    if current.compare() == q.gate
+        && (current.pending.is_some()
+            || matches!(
+                g.state,
+                GateState::Acknowledged | GateState::AutoAcknowledged
+            ))
+    {
+        return if current.gate()? == g {
+            Ok(None)
+        } else {
+            Err(unknown("original gate receipt"))
+        };
+    }
+    let release = history
+        .iter()
+        .find(|rec| {
+            rec.row == "M71-B30"
+                && rec.request.run == q.run
+                && rec.request.gate == q.gate
+                && rec
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.gate.as_ref() == Some(g) && run.pending.is_none())
+        })
+        .and_then(|rec| rec.run.as_ref())
+        .ok_or_else(|| unknown("original release"))?;
+    if !matches!(g.state, GateState::Proposed | GateState::Open)
+        || g.deferred.is_some()
+        || g.outcome.is_some()
+    {
+        return Err(unknown("original release"));
+    }
+    if current.compare() == q.gate && current.state == State::Cancelled && current.gate()? == g {
+        return Ok(None);
+    }
+    if current.state == State::Cancelled
+        || current
+            .committed
+            .as_ref()
+            .is_none_or(|(p, _)| p.predecessor < release.revision)
+    {
+        return Err(unknown("displacing E285"));
+    }
+    let mut view = current.clone();
+    view.gate = Some(g.clone());
+    Ok(Some(view))
+}
+
+#[implements("FR-026-AC-3", "FR-026-AC-6")]
+fn expose_account(reply: &mut Reply, gate: Option<&Gate>) {
+    if let Some(g) = gate {
+        reply.instance.0["accountedGate"] =
+            json!({"gate":g.compare,"state":g.state,"advance":g.original.e505,"outcome":g.outcome});
+    }
+}
+
+/// Each live reservation, decision and phase must be backed by its own
+/// original protected occurrence, even when a later snapshot looks complete.
+#[implements("FR-026-AC-6")]
+fn verify_joins(r: &Run, records: &BTreeMap<&str, &Record>) -> Result<()> {
+    let issued = |id: &str, number: &str| -> Result<&Record> {
+        records
+            .get(id)
+            .copied()
+            .filter(|v| {
+                v.request.run == r.id
+                    && v.event
+                        .as_ref()
+                        .is_some_and(|e| e.payload["event_kind"] == number)
+            })
+            .ok_or_else(|| unknown(number))
+    };
+    let reserve = |p: &Reservation| -> Result<()> {
+        let record = issued(&p.e505, "E505")?;
+        if record.request.key != p.key
+            || record.request.revision != p.predecessor
+            || !record
+                .run
+                .as_ref()
+                .and_then(|x| x.pending.as_ref())
+                .is_some_and(|original| p.same(original))
+        {
+            return Err(unknown("reservation"));
+        }
+        Ok(())
+    };
+    if let Some(p) = &r.pending {
+        reserve(p)?;
+    }
+    if let Some(id) = &r.cancellation {
+        issued(id, "E504")?;
+    }
+    if let Some((p, id)) = &r.committed {
+        reserve(p)?;
+        let phase = issued(id, "E285")?;
+        if phase
+            .run
+            .as_ref()
+            .and_then(|x| x.committed.as_ref())
+            .map(|(original, _)| original)
+            != Some(p)
+            || p.observed.is_none()
+            || p.to != r.phase
+        {
+            return Err(unknown("phase consumption"));
+        }
+    }
+    if let Some(g) = &r.gate {
+        reserve(&g.original)?;
+        let matched = |id: &str, number: &str| -> Result<()> {
+            let source = issued(id, number)?;
+            if source
+                .run
+                .as_ref()
+                .and_then(|x| x.gate.as_ref())
+                .is_none_or(|original| !original.original.same(&g.original))
+            {
+                return Err(unknown("foreign gate"));
+            }
+            Ok(())
+        };
+        if g.compare.generation != g.original.generation || g.compare.advance != g.original.key {
+            return Err(unknown("gate binding"));
+        }
+        if let Some(id) = &g.deferred {
+            matched(id, "E286")?;
+        }
+        if let Some(id) = &g.presented {
+            matched(id, "E506")?;
+        }
+        let result = match g.state {
+            GateState::Acknowledged | GateState::Refused => Some("E287"),
+            GateState::AutoAcknowledged => Some("E288"),
+            GateState::Expired => Some("E507"),
+            _ => None,
+        };
+        if let Some(number) = result {
+            matched(g.outcome.as_deref().ok_or_else(|| unknown(number))?, number)?;
+        }
+        for (id, row) in [
+            (&g.registration, "M72-GateDeadlineArmed"),
+            (&g.closed, "M72-GateDeadlineClosed"),
+        ] {
+            if let Some(id) = id {
+                if records.get(id.as_str()).is_none_or(|source| {
+                    source.request.run != r.id
+                        || source.row != row
+                        || source
+                            .request
+                            .gate
+                            .as_ref()
+                            .is_none_or(|x| x.generation != g.compare.generation)
+                }) {
+                    return Err(unknown(row));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[implements("FR-026-AC-6")]
+fn synchronize(root: &Path) -> io::Result<()> {
+    for path in root.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        File::open(path)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[implements("FR-026-AC-7", "FR-026-AC-8")]
+pub(crate) fn check_local(root: &Path, id: &str) -> Result<()> {
+    if Ledger::open(root, &synchronize)?.current(id).is_some() {
+        return Err(unknown("governed request required"));
+    }
+    Ok(())
+}
+
+fn operation(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Hold { .. } => Some("hold"),
+        Command::Resume { .. } => Some("resume"),
+        Command::Cancel { .. } => Some("cancel"),
+        _ => None,
+    }
+}
+#[implements("FR-026-AC-5")]
+fn refuse(
+    q: &Request,
+    code: ErrorCode,
+    current: Option<&Run>,
+    evidence: Option<&str>,
+) -> CoreError {
+    let mut details = json!({"code":code,"operation":operation(&q.command),"run":{"id":q.run},"request_key":{"id":q.key},"expected_revision":{"value":q.revision}});
+    if let Some(reference) = evidence {
+        details["capability_evidence"] = json!({"id":reference})
+    }
+    if let Some(r) = current {
+        details["current_revision"] = json!({"value":r.revision});
+        if code == ErrorCode::WorkflowControlCustodyPending {
+            let Some(p) = &r.pending else {
+                return unknown("original effect custody");
+            };
+            details["pending_reservation"] = json!({"id":p.e505});
+        }
+    }
+    CoreError::new(code, code.as_str(), details)
+}
+
+/// These are immutable owner records scoped by the fence, independent of
+/// the client's deduplication key and the generated result identity.
+#[implements("FR-026-AC-1", "FR-026-AC-6", "FR-026-AC-7")]
+fn provenance(q: &Request, issuer: &str, grant: &Proof, cause: &Proof) -> Result<()> {
+    use Command::*;
+    let owner = match q.command {
+        Create => "Board",
+        Due | Arm | Close => "M72-DeadlineClockAuthority",
+        Decide | Approve { .. } | Refuse { .. } | Present { .. } => "M72",
+        Observe => "M72",
+        _ => "M71",
+    };
+    if grant.authority != issuer || grant.reference.trim().is_empty() || grant.reference == q.key {
+        return Err(unknown("authority_reference"));
+    }
+    if cause.authority != owner
+        || cause.reference.trim().is_empty()
+        || cause.reference == q.key
+        || (cause.authority == grant.authority && cause.reference == grant.reference)
+    {
+        return Err(unknown("causation_event_id"));
+    }
+    Ok(())
+}
+
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
+fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
+    selection::approved(c)?;
+    if c.principal.trim().is_empty()
+        || c.issuer.trim().is_empty()
+        || c.invocation.trim().is_empty()
+        || !c.read
+    {
+        return Err(unknown("reader authority"));
+    }
+    if c.assignment != c.current_assignment
+        || c.assignment.as_ref().is_some_and(|a| {
+            a.task.0 != a.case.0
+                || [
+                    &a.role.0,
+                    &a.role.1,
+                    &a.task.0,
+                    &a.task.1,
+                    &a.case.1,
+                    &a.case.2,
+                    &a.assignment.0,
+                ]
+                .iter()
+                .any(|s| s.trim().is_empty())
+        })
+    {
+        return Err(unknown("M29 assignment"));
+    }
+    if let Some(r) = r {
+        if c.invocation != r.invocation
+            || c.assignment != r.assignment
+            || c.definition_hash != r.definition
+        {
+            return Err(unknown("invocation scope"));
+        }
+    }
+    if q.key.trim().is_empty() || c.original.key != q.key || c.original.run != q.run {
+        return Err(unknown("original request"));
+    }
+    if let Some(observer) = &c.consumer {
+        let bound = match observer {
+            Consumer::Board(a) => c.assignment.as_ref() == Some(a),
+            Consumer::Duty(id, invocation) => !id.trim().is_empty() && invocation == &c.invocation,
+            Consumer::Assurance | Consumer::Qualification => true,
+        };
+        if !bound || q.command != Command::Read || c.read_token {
+            return Err(unknown("observation scope"));
+        }
+    }
+    Ok(())
+}
+
+#[implements("FR-026-AC-5", "FR-026-AC-6")]
+fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
+    let q = ctx.request;
+    let control = operation(&q.command).is_some();
+    if control {
+        match &ctx.cut.capability {
+            Some(Capability::Enabled {
+                implementation,
+                approval,
+            }) if implementation == env!("IX_FLOW_SOURCE_REVISION")
+                && implementation.len() == 40
+                && !approval.is_empty() => {}
+            Some(Capability::Disabled(proof)) if !proof.is_empty() => {
+                return Err(refuse(
+                    q,
+                    ErrorCode::WorkflowControlUnsupported,
+                    None,
+                    Some(proof),
+                ))
+            }
+            _ => {
+                return Err(refuse(
+                    q,
+                    ErrorCode::WorkflowControlCapabilityUnverified,
+                    None,
+                    None,
+                ))
+            }
+        }
+    }
+    if r.revision != q.revision {
+        return Err(if control {
+            refuse(q, ErrorCode::StateVersionMismatch, Some(r), None)
+        } else {
+            CoreError::new(
+                ErrorCode::StateVersionMismatch,
+                "run revision changed",
+                json!({"current_revision":r.revision,"reservation":r.pending.as_ref().map(|p|&p.e505),"outcome":r.gate.as_ref().and_then(|g|g.outcome.as_ref().or(g.deferred.as_ref())),"committed":r.committed.as_ref().map(|(_,id)|id)}),
+            )
+        });
+    }
+    let expected = r.compare();
+    if expected != q.gate {
+        if matches!(q.command, Command::Approve { .. } | Command::Refuse { .. })
+            && expected
+                .as_ref()
+                .zip(q.gate.as_ref())
+                .is_none_or(|(a, b)| a.generation != b.generation || a.advance != b.advance)
+        {
+            return Err(error(ErrorCode::GateTokenInvalid));
+        }
+        if control {
+            return Err(refuse(q, ErrorCode::StateVersionMismatch, Some(r), None));
+        }
+        return Err(CoreError::new(
+            ErrorCode::StateVersionMismatch,
+            "gate revision changed",
+            json!({"current_revision":r.revision,"current_gate":expected}),
+        ));
+    }
+    Ok(())
+}
+
+fn gate_action(command: &Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        Propose
+            | Evaluate
+            | Decide
+            | Present { .. }
+            | Approve { .. }
+            | Refuse { .. }
+            | Arm
+            | Due
+            | Close
+            | Account
+    )
+}
+
+/// T17 retains processed denials, including permission decisions made
+/// before row selection. A missing precondition is still retryable.
+#[implements("FR-026-AC-1", "FR-026-AC-3", "FR-026-AC-6")]
+fn definitive(c: &Cut, err: &CoreError) -> bool {
+    let command = &c.original.command;
+    if err.code == ErrorCode::EvidenceUnknown
+        || err.details.get("selection").and_then(Value::as_str) == Some("waiting")
+    {
+        return false;
+    }
+    if operation(command).is_some()
+        || *command == Command::Create
+        || matches!(
+            err.code,
+            ErrorCode::GateTokenInvalid | ErrorCode::StateVersionMismatch
+        )
+    {
+        return true;
+    }
+    gate_action(command)
+        && err.code == ErrorCode::WorkflowBlocked
+        && (c.permitted == Some(false) || !matches!(command, Command::Evaluate))
+}
+
+#[implements("FR-026-AC-1", "FR-026-AC-5", "FR-026-AC-7")]
+fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
+    use Command::*;
+    let q = ctx.request;
+    if ctx.cut.permitted != Some(true) {
+        if operation(&q.command).is_some() {
+            return Err(refuse(
+                q,
+                if ctx.cut.permitted.is_none() {
+                    ErrorCode::WorkflowControlAuthorityUnverified
+                } else {
+                    ErrorCode::WorkflowControlDenied
+                },
+                None,
+                None,
+            ));
+        }
+        if ctx.cut.permitted.is_none() {
+            return Err(unknown("actor permission"));
+        }
+        return Err(if matches!(q.command, Approve { .. } | Refuse { .. }) {
+            error(ErrorCode::GateTokenInvalid)
+        } else {
+            blocked()
+        });
+    }
+    if q.command == Create {
+        if r.is_some() {
+            return Err(error(ErrorCode::StateVersionMismatch));
+        }
+        return run::admit(ctx);
+    }
+    let r = r.ok_or_else(|| error(ErrorCode::InstanceNotFound))?;
+    if matches!(q.command, Read | Recipe { .. }) {
+        return ctx.movement(r.clone(), "read".into(), None);
+    }
+    compare(ctx, r)?;
+    if gate_action(&q.command) {
+        gate::transition(ctx, r)
+    } else {
+        run::transition(ctx, r).map_err(|e| {
+            if operation(&q.command).is_none() || e.code == ErrorCode::EvidenceUnknown {
+                return e;
+            }
+            let code = if e.code == ErrorCode::WorkflowControlCustodyPending {
+                ErrorCode::WorkflowControlCustodyPending
+            } else {
+                ErrorCode::WorkflowControlInapplicable
+            };
+            refuse(q, code, Some(r), None)
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Reply {
+    pub instance: Instance,
+    pub events: Vec<Event>,
+    pub deferred: bool,
+    pub steps: Vec<crate::definition::RecipeStep>,
+}
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
+fn project(
+    run: &Run,
+    row: &str,
+    c: &Cut,
+    events: Vec<Event>,
+    replay: bool,
+    receipt: Option<(&str, &BTreeMap<String, Proof>)>,
+) -> Result<Reply> {
+    let gate = run.gate.as_ref();
+    let live = gate.filter(|g| {
+        matches!(
+            g.state,
+            GateState::Deferred | GateState::AwaitingAcknowledgement
+        ) && run.state != State::Cancelled
+    });
+    let deferred = matches!(row, "M71-B17" | "M71-B31" | "M71-B35" | "M72-B09");
+    if deferred && !c.read_token {
+        return Err(unknown("gate reference access"));
+    }
+    let mut open = Vec::new();
+    if let Some(g) = live.filter(|_| c.read_token) {
+        open.push(
+            json!({"token":g.token,"from":g.original.from,"to":g.original.to,"state":g.state}),
+        );
+    }
+    let display = run.compare();
+    let mut instance = Instance(
+        json!({"id":run.id,"phase":run.phase,"stateVersion":run.revision,"lifecycle":run.state,"binding":row,"gate":display,"gateState":gate.map(|g|g.state),"openGates":open,"defHash":run.definition,"missing":run.missing,"prerequisites":gate.map(|g|&g.missing),"replay":replay}),
+    );
+    if let Some((id, evidence)) = receipt {
+        instance.0["receipt"] = json!({"id":id,"evidence":evidence});
+    }
+    instance.0["records"] = json!({
+        "advance":run.pending.as_ref().map(|p|&p.e505),
+        "deferred":gate.and_then(|g|g.deferred.as_ref()),
+        "outcome":gate.and_then(|g|g.outcome.as_ref()),
+        "phase":run.committed.as_ref().map(|(_,id)|id),
+        "cancellation":run.cancellation,
+    });
+    let events = if replay {
+        Vec::new()
+    } else {
+        events
+            .into_iter()
+            .filter(|e| {
+                c.read_token
+                    || !matches!(
+                        e.kind.as_str(),
+                        "gate.deferred" | "gate.presented" | "gate.acknowledged"
+                    )
+            })
+            .collect()
+    };
+    Ok(Reply {
+        instance,
+        events,
+        deferred,
+        steps: Vec::new(),
+    })
+}
+
+#[implements("FR-026-AC-8")]
+pub(crate) fn execute(
+    store: &Store,
+    authority: &dyn Authority,
+    q: &Request,
+    definition: Option<&Pinned>,
+) -> Result<Reply> {
+    transact(store, authority, q, definition, &synchronize)
+}
+
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
+pub(super) fn transact(
+    store: &Store,
+    authority: &dyn Authority,
+    q: &Request,
+    definition: Option<&Pinned>,
+    sync: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<Reply> {
+    store::check_id(&q.run)?;
+    let fence = authority.acquire(&q.run, &q.key)?;
+    let c = fence.cut();
+    validate_scope(q, c, None)?;
+    if !c.root.is_absolute()
+        || store.root() != c.root
+        || (c.root.try_exists().map_err(io)? && fs::canonicalize(&c.root).map_err(io)? != c.root)
+    {
+        return Err(unknown("owner state directory"));
+    }
+    let _lock = store.lock()?;
+    let root = store.root();
+    if root.is_symlink() || store.instance_path(&q.run).try_exists().map_err(io)? {
+        return Err(unknown("store identity"));
+    }
+    let mut ledger = Ledger::open(root, sync)?;
+    let current = ledger.current(&q.run);
+    validate_scope(q, c, current)?;
+    if operation(&q.command).is_some()
+        && c.permitted != Some(true)
+        && ledger.original(q, c).is_some()
+    {
+        return Err(refuse(
+            q,
+            if c.permitted.is_none() {
+                ErrorCode::WorkflowControlAuthorityUnverified
+            } else {
+                ErrorCode::WorkflowControlDenied
+            },
+            None,
+            None,
+        ));
+    }
+    if let Some(original) = ledger.original(q, c) {
+        if original.request != *q
+            || original.principal != c.principal
+            || original.invocation != c.invocation
+            || original.assignment != c.assignment
+            || original.definition_hash != c.definition_hash
+            || definition.is_some_and(|p| p.content_hash != c.definition_hash)
+        {
+            return Err(if operation(&q.command).is_some() {
+                refuse(q, ErrorCode::WorkflowControlKeyConflict, None, None)
+            } else {
+                error(ErrorCode::WorkflowKeyConflict)
+            });
+        }
+        if c.original != *q {
+            return Err(unknown("original request"));
+        }
+        if let Some(refusal) = &original.refusal {
+            let code = ErrorCode::parse(&refusal.code).ok_or_else(|| unknown("refusal code"))?;
+            return Err(CoreError::new(
+                code,
+                &refusal.message,
+                Value::Object(refusal.details.clone()),
+            ));
+        }
+        let mut replay = project(
+            original
+                .run
+                .as_ref()
+                .ok_or_else(|| unknown("original receipt"))?,
+            &original.row,
+            c,
+            Vec::new(),
+            true,
+            Some((&original.original, &original.evidence)),
+        )?;
+        expose_account(&mut replay, original.accounted.as_ref());
+        return Ok(replay);
+    }
+    if c.original != *q {
+        return Err(unknown("original request"));
+    }
+    provenance(q, &c.issuer, &c.authorization, &c.cause)?;
+    if q.command == Command::Create
+        && ledger.records.iter().any(|prior| {
+            prior.row == "M71-admission"
+                && prior.invocation == c.invocation
+                && prior.request.run != q.run
+        })
+    {
+        return Err(error(ErrorCode::WorkflowKeyConflict));
+    }
+    let original_definition = ledger
+        .records
+        .iter()
+        .find(|record| record.request.run == q.run && record.definition.is_some())
+        .and_then(|record| record.definition.as_ref());
+    let def = definition
+        .map(|p| &p.def)
+        .or(original_definition)
+        .ok_or_else(|| error(ErrorCode::InstanceNotFound))?;
+    let pinned =
+        crate::definition::parse_definition(encode(def)?).map_err(|_| unknown("definition"))?;
+    let policy = pinned
+        .def
+        .governance
+        .as_ref()
+        .ok_or_else(|| unknown("governance"))?;
+    if pinned.content_hash != c.definition_hash {
+        return Err(error(ErrorCode::DefinitionHashMismatch));
+    }
+    let previous = ledger
+        .records
+        .iter()
+        .rev()
+        .filter(|x| x.request.run == q.run)
+        .find_map(|x| x.event.as_ref())
+        .map_or(GENESIS_HASH, |e| e.hash.as_str());
+    let id = format!("evt_{}", uuid::Uuid::new_v4());
+    // Public receipt identities and access-scoped gate references are independent.
+    let gate_reference = format!("ack_{}", uuid::Uuid::new_v4());
+    let now = fence.now()?;
+    if !instant(&now) {
+        return Err(unknown("UTC clock"));
+    }
+    let ctx = Context {
+        request: q,
+        cut: c,
+        pinned: &pinned,
+        policy,
+        now: &now,
+        id: &id,
+        gate_reference: &gate_reference,
+        previous,
+    };
+    let mut record = Record {
+        request: q.clone(),
+        issuer: c.issuer.clone(),
+        principal: c.principal.clone(),
+        authorization: c.authorization.clone(),
+        cause: c.cause.clone(),
+        evaluators: BTreeMap::new(),
+        accounted: None,
+        invocation: c.invocation.clone(),
+        assignment: c.assignment.clone(),
+        definition_hash: c.definition_hash.clone(),
+        original: id.clone(),
+        at: now.clone(),
+        definition: None,
+        evidence: BTreeMap::new(),
+        input: None,
+        row: String::new(),
+        run: None,
+        event: None,
+        refusal: None,
+        previous: ledger.head.clone(),
+    };
+    // Only a displaced generation may use a historical gate compare. A
+    // stale same-generation revision takes the ordinary T14/T17 path.
+    let delayed = if let Some(r) = current.filter(|r| {
+        q.command == Command::Account
+            && c.permitted == Some(true)
+            && q.revision == r.revision
+            && q.gate.as_ref().is_some_and(|expected| {
+                expected.generation < r.generation || r.compare().as_ref() == Some(expected)
+            })
+    }) {
+        let id = gate_source(&c.facts)?;
+        let source = ledger
+            .records
+            .iter()
+            .find(|rec| rec.original == id)
+            .ok_or_else(|| unknown("original gate receipt"))?;
+        let view = accounting_view(r, q, source, &ledger.records)?;
+        let original = &view.as_ref().unwrap_or(r).gate()?.original.e505;
+        if ledger.records.iter().any(|rec| {
+            (rec.request.command == Command::Account
+                && rec.request.run == q.run
+                && rec.run.is_some()
+                && rec.request.gate.as_ref().map(|g| g.generation)
+                    == q.gate.as_ref().map(|g| g.generation))
+                || (view.is_some()
+                    && rec
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.committed.as_ref())
+                        .is_some_and(|(p, _)| &p.e505 == original))
+        }) {
+            return Err(blocked());
+        }
+        view
+    } else {
+        None
+    };
+    let result = match decide(&ctx, delayed.as_ref().or(current)) {
+        Ok(mut movement) => {
+            if delayed.is_some() {
+                if movement.run.gate()?.state != GateState::Superseded {
+                    return Err(unknown("supersession"));
+                }
+                record.accounted = movement.run.gate.take();
+                movement.run = current.cloned().ok_or_else(|| unknown("current run"))?;
+            }
+            if !movement.effects.is_empty() {
+                return Err(unknown("unauthorized effect"));
+            }
+            let mut projected = project(
+                &movement.run,
+                &movement.row,
+                c,
+                movement.event.iter().cloned().collect(),
+                false,
+                (!movement.projection).then_some((&id, &movement.evidence)),
+            )?;
+            expose_account(&mut projected, record.accounted.as_ref());
+            if movement.projection {
+                if let Command::Recipe { name } = &q.command {
+                    projected.steps = pinned
+                        .def
+                        .recipes
+                        .as_ref()
+                        .and_then(|m| m.get(name))
+                        .ok_or_else(|| error(ErrorCode::RecipeNotFound))?
+                        .steps
+                        .clone();
+                }
+                return Ok(projected);
+            }
+            record.input = input::qualify(&ctx, current, &movement)?;
+            if q.command == Command::Create {
+                record.definition = Some(pinned.def)
+            }
+            record.row = movement.row;
+            record.event = movement.event;
+            record.run = Some(movement.run);
+            record.evidence = movement.evidence;
+            for (name, verdict) in &c.verdicts {
+                if record.evidence.contains_key(&format!("evaluator/{name}")) {
+                    record.evaluators.insert(name.clone(), verdict.clone());
+                }
+            }
+            Ok(projected)
+        }
+        Err(e) if definitive(c, &e) => {
+            record.refusal = Some(Refusal {
+                code: e.code.as_str().into(),
+                message: e.message.clone(),
+                details: e.details.clone(),
+            });
+            Err(e)
+        }
+        Err(e) => return Err(e),
+    };
+    ledger.append(root, record, sync)?;
+    result
+}
