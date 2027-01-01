@@ -1321,7 +1321,7 @@ fn controls_follow_the_authority_key_capability_version_and_custody_order() {
             _ => unreachable!(),
         }
         let q = c.original.clone();
-        s.lab.register(c, BEFORE);
+        s.lab.register(c.clone(), BEFORE);
         let e = execute(&s.store(), &s.lab, &q, None).unwrap_err();
         assert_eq!(e.code, code);
         let mut expected = BTreeSet::from([
@@ -1345,6 +1345,17 @@ fn controls_follow_the_authority_key_capability_version_and_custody_order() {
             expected
         );
         assert_eq!(e.details["code"], code.as_str());
+        if matches!(
+            code,
+            WorkflowControlDenied | WorkflowControlAuthorityUnverified
+        ) {
+            c.permitted = Some(true);
+            s.lab.register(c, BEFORE);
+            assert_eq!(
+                execute(&s.store(), &s.lab, &q, None).unwrap_err().details,
+                e.details
+            );
+        }
     }
     let read = s.step(Command::Read, "run_owner");
     assert_eq!(read.instance.0["stateVersion"], 1);
@@ -1536,6 +1547,14 @@ fn a_changed_owner_or_clock_before_acquisition_never_authorizes_the_staged_actio
 fn untimed_gate_rejects_clock_and_wrong_scope_and_presents_once() {
     let mut s = Scenario::new();
     let mut d = definition();
+    for invalid in [
+        Value::Null,
+        json!("unresolved"),
+        json!("2026-12-30T00:00:00Z"),
+    ] {
+        d["governance"]["edges"]["draft->publish"]["deadline"] = invalid;
+        assert!(parse_definition(d.clone()).is_err());
+    }
     d["governance"]["edges"]["draft->publish"]
         .as_object_mut()
         .unwrap()

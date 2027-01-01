@@ -32,6 +32,11 @@ pub struct Policy {
 struct Rule {
     human: Option<String>,
     automatic: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     deadline: Option<String>,
     #[serde(default)]
     prerequisites: BTreeSet<Prerequisite>,

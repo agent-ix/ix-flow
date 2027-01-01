@@ -627,7 +627,10 @@ pub(super) fn transact(
     let mut ledger = Ledger::open(root, sync)?;
     let current = ledger.current(&q.run);
     validate_scope(q, c, current)?;
-    if operation(&q.command).is_some() && c.permitted != Some(true) {
+    if operation(&q.command).is_some()
+        && c.permitted != Some(true)
+        && ledger.original(q, c).is_some()
+    {
         return Err(refuse(
             q,
             if c.permitted.is_none() {

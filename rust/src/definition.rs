@@ -35,7 +35,9 @@ impl GateMode {
 }
 
 /// Keeps an explicit `null` from reading as an absent field.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
     T::deserialize(de).map(Some)
 }
 
