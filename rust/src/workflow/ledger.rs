@@ -123,31 +123,36 @@ impl Ledger {
                 return Err(unknown("run identity"));
             }
             if let Some(prior) = heads.insert(&q.run, r) {
-                if let Some(after) = &record.accounted {
+                if q.command == Command::Account {
                     let id = gate_source(&record.evidence)?;
                     let source = originals
                         .get(id)
                         .copied()
                         .ok_or_else(|| unknown("original gate receipt"))?;
                     let historical = accounting_view(prior, q, source)?;
-                    let mut expected = historical.gate()?.clone();
-                    let n = gate::account(&historical, &mut expected)?;
+                    let view = historical.as_ref().unwrap_or(prior);
+                    let mut expected = view.gate()?.clone();
+                    let n = gate::account(view, &mut expected)?;
                     expected.compare.revision = bump(expected.compare.revision)?;
-                    let fact = if n % 2 == 0 { "E285" } else { "E504" };
-                    if r != prior
+                    let fact = if n.is_multiple_of(2) { "E285" } else { "E504" };
+                    let mut live = prior.clone();
+                    if historical.is_none() {
+                        live.gate = Some(expected.clone());
+                    }
+                    if r != &live
                         || record.event.is_some()
-                        || after != &expected
-                        || after.state != GateState::Superseded
+                        || record.accounted.as_ref() != historical.as_ref().map(|_| &expected)
+                        || expected.state != GateState::Superseded
                         || record.row != selection::Binding::gate(n)?.id()
-                        || consumed.contains(after.original.e505.as_str())
-                        || !accounted.insert(after.original.e505.as_str())
+                        || consumed.contains(expected.original.e505.as_str())
+                        || !accounted.insert(expected.original.e505.clone())
                         || record.evidence.get(fact).is_none_or(|e| {
-                            e.authority != "M71" || Some(&e.reference) != after.outcome.as_ref()
+                            e.authority != "M71" || Some(&e.reference) != expected.outcome.as_ref()
                         })
                     {
                         return Err(unknown("delayed accounting"));
                     }
-                } else if prior.compare() != q.gate {
+                } else if record.accounted.is_some() || prior.compare() != q.gate {
                     return Err(unknown("gate compare"));
                 }
                 if prior.definition != r.definition
@@ -260,7 +265,7 @@ fn gate_source(facts: &BTreeMap<String, Proof>) -> Result<&str> {
 /// A delayed pending view is reconstructed from the independently named
 /// M72 receipt at the current M71 cut. Never install it as the active gate.
 #[implements("FR-026-AC-3", "FR-026-AC-6")]
-fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Run> {
+fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Option<Run>> {
     let old = source
         .run
         .as_ref()
@@ -273,15 +278,23 @@ fn accounting_view(current: &Run, q: &Request, source: &Record) -> Result<Run> {
         || current.id != old.id
         || current.definition != old.definition
         || current.invocation != old.invocation
-        || current.revision <= old.revision
-        || g.outcome.is_some()
-        || current.compare() == q.gate
+        || current.revision < old.revision
     {
+        return Err(unknown("displaced gate"));
+    }
+    if current.compare() == q.gate {
+        return if current.gate()? == g {
+            Ok(None)
+        } else {
+            Err(unknown("original gate receipt"))
+        };
+    }
+    if current.revision == old.revision || g.outcome.is_some() {
         return Err(unknown("displaced gate"));
     }
     let mut view = current.clone();
     view.gate = Some(g.clone());
-    Ok(view)
+    Ok(Some(view))
 }
 
 #[implements("FR-026-AC-3", "FR-026-AC-6")]
@@ -887,9 +900,7 @@ pub(super) fn transact(
         refusal: None,
         previous: ledger.head.clone(),
     };
-    let delayed = if let Some(r) =
-        current.filter(|r| q.command == Command::Account && q.gate != r.compare())
-    {
+    let delayed = if let Some(r) = current.filter(|_| q.command == Command::Account) {
         let id = gate_source(&c.facts)?;
         let source = ledger
             .records
@@ -897,20 +908,23 @@ pub(super) fn transact(
             .find(|rec| rec.original == id)
             .ok_or_else(|| unknown("original gate receipt"))?;
         let view = accounting_view(r, q, source)?;
-        let original = &view.gate()?.original.e505;
+        let original = &view.as_ref().unwrap_or(r).gate()?.original.e505;
         if ledger.records.iter().any(|rec| {
-            rec.accounted
-                .as_ref()
-                .is_some_and(|g| &g.original.e505 == original)
-                || rec
-                    .run
-                    .as_ref()
-                    .and_then(|r| r.committed.as_ref())
-                    .is_some_and(|(p, _)| &p.e505 == original)
+            (rec.request.command == Command::Account
+                && rec.request.run == q.run
+                && rec.run.is_some()
+                && rec.request.gate.as_ref().map(|g| g.generation)
+                    == q.gate.as_ref().map(|g| g.generation))
+                || (view.is_some()
+                    && rec
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.committed.as_ref())
+                        .is_some_and(|(p, _)| &p.e505 == original))
         }) {
             return Err(blocked());
         }
-        Some(view)
+        view
     } else {
         None
     };

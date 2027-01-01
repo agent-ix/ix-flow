@@ -577,22 +577,37 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
                     r.gate().unwrap().compare.revision + u64::from(n < 25)
                 );
                 assert_eq!(m.run.phase, r.phase)
-            } else if !matches!(n, 15 | 16 | 33 | 34) {
-                assert_eq!(m.run.phase, r.phase)
             }
+            assert_eq!(m.run.phase, expected.phase, "{id}");
             assert_eq!(
                 m.effects.len(),
                 row["permitted_effects"].as_array().unwrap().len()
             );
             let events = row["emitted_events"].as_array().unwrap();
             assert_eq!(events.len(), usize::from(m.event.is_some()), "{id}");
+            let clause = table["guards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["clause"] == guard)
+                .unwrap();
+            let evidence = clause["evidence"].as_array().unwrap();
+            let expected_evidence = evidence
+                .iter()
+                .map(|entry| {
+                    let name = tail(&entry["fact"]);
+                    (
+                        name.to_owned(),
+                        Proof {
+                            authority: tail(&entry["authority"]).into(),
+                            reference: c.facts[name].reference.clone(),
+                        },
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(json!(m.evidence), json!(expected_evidence), "{id}");
             if let Some(e) = m.event {
                 let output = tail(&events[0]);
-                let expected_evidence = binding
-                    .facts
-                    .iter()
-                    .map(|&name| (name.to_owned(), c.facts[name].clone()))
-                    .collect();
                 assert_eq!(
                     e.payload,
                     oracle::event(output, n, &expected, &c, &expected_evidence),
@@ -648,13 +663,6 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
                     )
                 }
             }
-            let clause = table["guards"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|e| e["clause"] == guard)
-                .unwrap();
-            let evidence = clause["evidence"].as_array().unwrap();
             assert_eq!(binding.facts.len(), evidence.len());
             assert_eq!(m.evidence.len(), evidence.len());
             for entry in evidence {
@@ -838,6 +846,14 @@ impl Scenario {
         c
     }
     fn record(&mut self, response: &ledger::Reply) {
+        if response.instance.0["binding"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("M72-"))
+        {
+            if let Some(id) = response.instance.0["receipt"]["id"].as_str() {
+                self.records.insert("M72-GateBinding".into(), id.into());
+            }
+        }
         for event in &response.events {
             self.records.insert(
                 event.payload["event_kind"].as_str().unwrap().into(),

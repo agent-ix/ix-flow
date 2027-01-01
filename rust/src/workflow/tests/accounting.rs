@@ -107,9 +107,6 @@ fn delayed_accounting_joins_original_receipts_without_replacing_the_current_gene
         for name in [phase, "M72-GateBinding"] {
             let mut bad = c.clone();
             bad.facts.get_mut(name).unwrap().reference = "foreign".into();
-            if n == 23 && name == "M72-GateBinding" {
-                continue;
-            }
             s.lab.register(bad.clone(), BEFORE);
             assert!(execute(&s.store(), &s.lab, &bad.original, None).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -149,7 +146,29 @@ fn delayed_accounting_joins_original_receipts_without_replacing_the_current_gene
             s.lab.register(duplicate.clone(), BEFORE);
             assert!(execute(&s.store(), &s.lab, &duplicate.original, None).is_err());
         } else {
-            assert_eq!(read.instance.0["lifecycle"], "Cancelled")
+            assert_eq!(read.instance.0["lifecycle"], "Cancelled");
+            let mut duplicate = s.offer(Command::Account, "workflow_reader");
+            // Alternate between the current and a displaced receipt of the same E505.
+            if n == 23 {
+                let prior = records
+                    .iter()
+                    .find(|r| r["row"] == "M72-admission")
+                    .unwrap();
+                duplicate.original.gate =
+                    serde_json::from_value(prior["run"]["gate"]["compare"].clone()).unwrap();
+                duplicate
+                    .facts
+                    .get_mut("M72-GateBinding")
+                    .unwrap()
+                    .reference = prior["original"].as_str().unwrap().into();
+            }
+            s.lab.register(duplicate.clone(), BEFORE);
+            assert_eq!(
+                execute(&s.store(), &s.lab, &duplicate.original, None)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::WorkflowBlocked
+            );
         }
         assert_eq!(bytes, std::fs::read(&path).unwrap());
     }
