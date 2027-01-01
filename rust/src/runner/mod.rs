@@ -25,7 +25,7 @@ use crate::invariants::{
 use crate::js::{NodeHost, Peer};
 use crate::json;
 use crate::jsv;
-use crate::skill::{load_skill_with, Workflow};
+use crate::skill::Workflow;
 use crate::store::{check_id, Runs, Store};
 use crate::template::{self, ArtifactRecord, Roots, Scope};
 use crate::workflow::{Authority, Command, Compare, Request};

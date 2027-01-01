@@ -237,3 +237,170 @@ pub(super) fn eligibility<'a>(run: &Run, cut: &'a Cut) -> Eligibility<'a> {
         Eligibility::Open(cut.wait.as_ref())
     }
 }
+
+/// Determine possible guards from the original source and occurrence. Never
+/// infer membership from the result of a mutation or a client-supplied row.
+#[implements("FR-026-AC-1", "FR-026-AC-2")]
+pub(super) fn run_rows(r: &Run, command: &Command) -> &'static [u8] {
+    use Command::*;
+    use State::*;
+    let gate = r.gate.as_ref().map(|g| g.state);
+    match (r.state, command) {
+        (Created, Seed { .. }) => &[1],
+        (Created, Add { .. }) => &[2],
+        (Created, Activate) => &[3],
+        (Active, Add { .. }) => &[4],
+        (Active, Update { .. }) => &[5],
+        (Active, Link { .. }) => &[6],
+        (AwaitingInput, Add { .. }) => &[7],
+        (AwaitingInput, Update { .. }) => &[8],
+        (AwaitingInput, Link { .. }) => &[9],
+        (Active, Advance { .. }) => &[10, 11],
+        (AwaitingInput, Answer { .. }) => &[12, 13],
+        (Advancing, Commit) => &[15, 16],
+        (Advancing, Observe) => match gate {
+            Some(GateState::AutoAcknowledged) => &[14],
+            Some(GateState::Deferred | GateState::AwaitingAcknowledgement) => &[17],
+            _ => &[],
+        },
+        (AwaitingGate, Observe) => match gate {
+            Some(GateState::Acknowledged | GateState::Refused) => &[18, 19],
+            Some(GateState::Expired) => &[20],
+            _ => &[],
+        },
+        (Active, Hold { .. }) => &[21],
+        (AwaitingInput, Hold { .. }) => &[22],
+        (AwaitingGate, Hold { .. }) => &[23],
+        (Held, Resume { .. }) => &[24],
+        (Created, Cancel { .. }) => &[25],
+        (Active, Cancel { .. }) => &[26],
+        (AwaitingInput, Cancel { .. }) => &[27],
+        (AwaitingGate, Cancel { .. }) => &[28],
+        (Held, Cancel { .. }) => &[29],
+        (Advancing, Cancel { .. }) => &[44],
+        (Advancing, Seed { .. }) => &[37],
+        (Advancing, Link { .. }) => &[38],
+        (Advancing, Answer { .. }) => &[39],
+        (Advancing | Active | Completed, Recover) => {
+            if r.committed.as_ref().is_some_and(|(p, _)| {
+                r.pending.as_ref().is_some_and(|x| p.same(x))
+                    || r.pending.is_none() && r.gate.as_ref().is_some_and(|g| p.same(&g.original))
+            }) {
+                return &[33, 34];
+            }
+            match (r.state, gate) {
+                (Advancing, None) => &[30],
+                (Advancing, Some(GateState::Deferred | GateState::AwaitingAcknowledgement)) => {
+                    &[31]
+                }
+                (Advancing, Some(GateState::Acknowledged | GateState::AutoAcknowledged)) => &[32],
+                (Active, Some(GateState::Deferred | GateState::AwaitingAcknowledgement)) => &[35],
+                (Active, Some(GateState::Acknowledged | GateState::AutoAcknowledged)) => &[36],
+                (Active, Some(GateState::Refused)) => &[40],
+                (Active, Some(GateState::Expired)) => &[41],
+                (Advancing, Some(GateState::Refused)) => &[42],
+                (Advancing, Some(GateState::Expired)) => &[43],
+                _ => &[],
+            }
+        }
+        _ => &[],
+    }
+}
+
+#[implements("FR-026-AC-1", "FR-026-AC-3")]
+pub(super) fn gate_rows(r: &Run, command: &Command) -> &'static [u8] {
+    use Command::*;
+    use GateState::*;
+    let Some(g) = &r.gate else { return &[] };
+    match (g.state, command) {
+        (Proposed, Evaluate) => match r
+            .pending
+            .as_ref()
+            .and_then(|p| p.supplemental.as_ref())
+            .map(|(name, _)| name.as_str())
+        {
+            None => &[1],
+            Some("item.system_seeded") => &[2, 3],
+            Some("items.linked") => &[4, 5],
+            Some("interview.answers_recorded") => &[6, 7],
+            _ => &[],
+        },
+        (Open, Decide) => &[8, 9],
+        (Deferred, Present { .. }) => &[10],
+        (Deferred, Approve { .. } | Refuse { .. }) => &[11, 12],
+        (Deferred, Due) => &[13],
+        (AwaitingAcknowledgement, Approve { .. } | Refuse { .. }) => &[14, 15],
+        (AwaitingAcknowledgement, Due) => &[16],
+        (Proposed, Account) => {
+            if r.state == State::Cancelled {
+                &[17]
+            } else {
+                &[18]
+            }
+        }
+        (Open, Account) => {
+            if r.state == State::Cancelled {
+                &[19]
+            } else {
+                &[20]
+            }
+        }
+        (Deferred, Account) => {
+            if r.state == State::Cancelled {
+                &[21]
+            } else {
+                &[22]
+            }
+        }
+        (AwaitingAcknowledgement, Account) => {
+            if r.state == State::Cancelled {
+                &[23]
+            } else {
+                &[24]
+            }
+        }
+        (Acknowledged, Account) => &[25],
+        (AutoAcknowledged, Account) => &[26],
+        _ => &[],
+    }
+}
+
+pub(super) type Proposal = (Run, u8, Option<crate::event::EventKind>);
+
+/// Guard predicates are evaluated on a private proposal. Selection also
+/// runs for a negative decision, before exposing its error or any outputs.
+#[implements("FR-026-AC-1", "FR-026-AC-2", "FR-026-AC-3")]
+pub(super) fn resolve(
+    ctx: &Context<'_>,
+    before: &Run,
+    rows: &[u8],
+    binding: fn(u8) -> Result<Binding>,
+    proposal: Result<Proposal>,
+) -> Result<receipt::Move> {
+    let candidates = rows
+        .iter()
+        .map(|&n| {
+            Ok((
+                binding(n)?,
+                proposal
+                    .as_ref()
+                    .is_ok_and(|(_, selected, _)| *selected == n),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let selected = select(ctx.cut, &candidates, eligibility(before, ctx.cut));
+    let (after, _, event) = match proposal {
+        Ok(p) => p,
+        Err(error) => {
+            if let Err(outcome) = selected {
+                if outcome.code == ErrorCode::EvidenceUnknown
+                    || error.code == ErrorCode::WorkflowBlocked
+                {
+                    return Err(outcome);
+                }
+            }
+            return Err(error);
+        }
+    };
+    ctx.finish(after, selected?, event)
+}

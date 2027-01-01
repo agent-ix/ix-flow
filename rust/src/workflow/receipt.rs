@@ -56,14 +56,9 @@ impl Context<'_> {
     pub(super) fn finish(
         &self,
         run: Run,
-        binding: selection::Binding,
+        chosen: selection::Binding,
         output: Option<EventKind>,
     ) -> Result<Move> {
-        let chosen = selection::select(
-            self.cut,
-            &[(binding, true)],
-            selection::eligibility(&run, self.cut),
-        )?;
         let mut evidence = BTreeMap::new();
         for &fact in chosen.facts {
             let proof = self.cut.facts.get(fact).ok_or_else(|| unknown(fact))?;
@@ -78,6 +73,13 @@ impl Context<'_> {
                 return Err(unknown(fact));
             }
             evidence.insert(fact.to_owned(), proof.clone());
+        }
+        if chosen.owner == "M71" && matches!(chosen.number, 10..=13 | 15 | 16) {
+            for (name, v) in &self.cut.verdicts {
+                run::verify_verdict(&self.cut.facts, name, v)?;
+                let key = format!("evaluator/{name}");
+                evidence.insert(key.clone(), self.cut.facts[&key].clone());
+            }
         }
         self.record(run, chosen.id(), output, evidence)
     }
@@ -120,7 +122,17 @@ impl Context<'_> {
         let c = self.cut;
         let reference =
             |kind: &str, id: &str| json!({"kind":kind,"issuer":"ix-flow","issued_id":id});
-        let principal = |name: &str| json!({"kind":"principal","issuer":c.issuer,"issued_id":name});
+        let principal =
+            |p: &Principal| json!({"kind":"principal","issuer":p.issuer,"issued_id":p.id});
+        let item_identity = |id: &str| -> Result<String> {
+            let mut kinds = r.items.iter().filter(|(_, items)| items.contains_key(id));
+            let (kind, _) = kinds.next().ok_or_else(|| unknown("item identity"))?;
+            if kinds.next().is_some() {
+                return Err(unknown("ambiguous item identity"));
+            }
+            let escape = |s: &str| s.replace('%', "%25").replace('/', "%2F");
+            Ok(format!("{}/{}/{}", escape(&r.id), escape(kind), escape(id)))
+        };
         let run = reference("workflow_run", &r.id);
         let mut subject = "workflow_run";
         let mut subject_id = r.id.clone();
@@ -135,7 +147,7 @@ impl Context<'_> {
         let (number, mut payload) = match (kind, &q.command) {
             (EventKind::WorkflowCreated, _) => (
                 "E284",
-                json!({"definition":reference("definition",&r.definition),"run_identity":run,"actor":principal(&c.principal)}),
+                json!({"definition":reference("definition",&r.definition),"run_identity":run,"actor":principal(&c.identity())}),
             ),
             (EventKind::AdvanceRequested, Command::Advance { to }) => (
                 "E505",
@@ -158,7 +170,7 @@ impl Context<'_> {
             ),
             (EventKind::GateAcknowledged, _) => (
                 "E287",
-                json!({"gate":gate()?,"token":token()?,"response":match &q.command{Command::Refuse{reason,..}=>json!({"decision":"refused","reason":reason,"actor":principal(&c.principal)}),_=>json!({"decision":"approved","actor":principal(&c.principal)})}}),
+                json!({"gate":gate()?,"token":token()?,"response":match &q.command{Command::Refuse{reason,..}=>json!({"decision":"refused","reason":reason,"actor":principal(&c.identity())}),_=>json!({"decision":"approved","actor":principal(&c.identity())})}}),
             ),
             (EventKind::GateExpired, _) => (
                 "E507",
@@ -193,14 +205,14 @@ impl Context<'_> {
                 },
             ) => (
                 "E293",
-                json!({"source_item":reference("item",source),"target_item":reference("item",target),"relationship":reference("relationship",kind)}),
+                json!({"source_item":reference("workflow_item",&item_identity(source)?),"target_item":reference("workflow_item",&item_identity(target)?),"relationship":reference("relationship",kind)}),
             ),
             (
                 EventKind::ItemAdded | EventKind::ItemSystemSeeded,
                 Command::Add { kind, item } | Command::Seed { kind, item },
             ) => {
                 subject = "workflow_item";
-                subject_id = format!("{}/{}/{}", r.id, kind, run::item_id(item)?);
+                subject_id = item_identity(run::item_id(item)?)?;
                 let item = reference(subject, &subject_id);
                 if matches!(q.command, Command::Seed { .. }) {
                     ("E292", json!({"system_owned_item":item}))
@@ -211,9 +223,9 @@ impl Context<'_> {
                     )
                 }
             }
-            (EventKind::ItemUpdated, Command::Update { kind, id, .. }) => {
+            (EventKind::ItemUpdated, Command::Update { id, .. }) => {
                 subject = "workflow_item";
-                subject_id = format!("{}/{}/{}", r.id, kind, id);
+                subject_id = item_identity(id)?;
                 (
                     "E291",
                     json!({"item":reference(subject,&subject_id),"revision":Revision{value:r.revision}}),
@@ -256,8 +268,8 @@ impl Context<'_> {
             observed_at: self.now,
             authority_reference: Identity {
                 kind: "authority",
-                issuer: &c.issuer,
-                issued_id: &q.key,
+                issuer: &c.authorization.authority,
+                issued_id: &c.authorization.reference,
             },
             model_revision: Identity {
                 kind: "model_revision",
@@ -267,8 +279,8 @@ impl Context<'_> {
             correlation_id: &r.invocation,
             causation_event_id: Identity {
                 kind: "event",
-                issuer: &c.issuer,
-                issued_id: &q.key,
+                issuer: &c.cause.authority,
+                issued_id: &c.cause.reference,
             },
             evidence_references: evidence
                 .values()

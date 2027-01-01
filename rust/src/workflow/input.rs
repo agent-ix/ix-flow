@@ -134,7 +134,7 @@ enum Payload {
         occurred_at: String,
         gate_binding: Scope,
         #[serde(skip_serializing_if = "Option::is_none")]
-        required_actor: Option<Reference>,
+        required_actor: Option<super::Principal>,
         actor: Principal,
         expected_run_revision: Version,
         expected_gate_revision: Version,
@@ -234,7 +234,7 @@ pub(super) fn qualify(
             let required_actor = if matches!(decision, Decision::Automatic) {
                 None
             } else {
-                Some(reference(ctx.human(r)?))
+                Some(ctx.human(r)?.clone())
             };
             Payload::Decision {
                 occurred_at,

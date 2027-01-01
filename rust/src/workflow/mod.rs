@@ -21,8 +21,14 @@ pub(crate) use run::edge;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Policy {
+    format: u8,
     revision: String,
-    participants: BTreeSet<String>,
+    participants: BTreeSet<Principal>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     bootstrap: Option<String>,
     edges: BTreeMap<String, Rule>,
 }
@@ -30,7 +36,17 @@ pub struct Policy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Rule {
-    human: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    human: Option<Principal>,
+    #[serde(
+        default,
+        deserialize_with = "crate::definition::present",
+        skip_serializing_if = "Option::is_none"
+    )]
     automatic: Option<String>,
     #[serde(
         default,
@@ -70,9 +86,10 @@ impl Policy {
     pub(crate) fn check(&self, def: &Definition) -> bool {
         let mut phases = BTreeSet::new();
         let mut keys = BTreeSet::new();
-        !self.revision.trim().is_empty()
+        self.format == 1
+            && !self.revision.trim().is_empty()
             && !self.participants.is_empty()
-            && self.participants.iter().all(|p| !p.trim().is_empty())
+            && self.participants.iter().all(Principal::valid)
             && self
                 .bootstrap
                 .as_ref()
@@ -87,7 +104,7 @@ impl Policy {
                     && def.phases.iter().any(|p| p.name == e.from && !p.terminal)
                     && match e.default_gate {
                         GateMode::Hitl => {
-                            rule.human.as_ref().is_some_and(|p| !p.trim().is_empty())
+                            rule.human.as_ref().is_some_and(Principal::valid)
                                 && rule.automatic.is_none()
                                 && rule.deadline.as_deref().is_none_or(instant)
                         }
@@ -100,9 +117,11 @@ impl Policy {
                                     .is_some_and(|p| !p.trim().is_empty())
                         }
                     }
-                    && e.invariants
-                        .iter()
-                        .all(|name| rule.evaluators.get(name).is_some_and(|id| !id.is_empty()))
+                    && e.invariants.iter().all(|name| {
+                        rule.evaluators
+                            .get(name)
+                            .is_some_and(|id| !id.trim().is_empty())
+                    })
                     && rule.prerequisites.iter().all(|p| match p {
                         Prerequisite::Seed(k) => def.is_system_owned(k),
                         Prerequisite::Link {
@@ -294,6 +313,21 @@ pub enum Consumer {
     Qualification,
 }
 
+/// A principal is meaningful only inside its issuing identity domain.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Principal {
+    /// Independent identity domain.
+    pub issuer: String,
+    /// Local identity within that domain.
+    pub id: String,
+}
+impl Principal {
+    fn valid(&self) -> bool {
+        !self.issuer.trim().is_empty() && !self.id.trim().is_empty()
+    }
+}
+
 /// The independently verified origin of one guard input.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -319,7 +353,8 @@ pub enum Capability {
 }
 
 /// Independent provider outcome for the exact operation and projected input.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Verdict {
     /// Approved evaluator identity and revision.
     pub evaluator: String,
@@ -335,6 +370,12 @@ pub struct Verdict {
 /// request, acquired together. This type has no wire decoder.
 #[derive(Debug, Clone)]
 pub struct Cut {
+    /// Absolute canonical state directory pinned by the deployment.
+    pub root: std::path::PathBuf,
+    /// Owner-authenticated grant for this exact actor and original request.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this exact request.
+    pub cause: Proof,
     /// Authenticated original request, independently looked up by key.
     pub original: Request,
     /// Board invocation and immutable effect intent.
@@ -366,9 +407,9 @@ pub struct Cut {
     /// Additional right for sensitive gate references.
     pub read_token: bool,
     /// Human action, independent of any presenter or relay.
-    pub human: Option<String>,
+    pub human: Option<Principal>,
     /// Delivered principal, exact reference and verified next actions.
-    pub presentation: Option<(String, String, Vec<String>)>,
+    pub presentation: Option<(Principal, String, Vec<String>)>,
     /// Effective configured rule and eligible evidence.
     pub automatic: Option<String>,
     /// Scoped control qualification for this operation.
@@ -376,7 +417,7 @@ pub struct Cut {
     /// Scoped original resume condition independently established.
     pub cleared: Option<String>,
     /// Verified delegation from the hold owner.
-    pub delegate_for: Option<String>,
+    pub delegate_for: Option<Principal>,
     /// Original effect custody, absent if unresolved.
     pub custody: Option<Custody>,
     /// Attributable immutable evaluator receipts.
@@ -385,6 +426,15 @@ pub struct Cut {
     pub clock: Option<(String, String)>,
     /// Verified waiting registration for this exact cut, if applicable.
     pub wait: Option<Wait>,
+}
+
+impl Cut {
+    fn identity(&self) -> Principal {
+        Principal {
+            issuer: self.issuer.clone(),
+            id: self.principal.clone(),
+        }
+    }
 }
 
 /// Receipt for the original effect set, including a verified empty set.
@@ -495,7 +545,7 @@ struct Run {
     pending: Option<Reservation>,
     generation: u64,
     gate: Option<Gate>,
-    hold: Option<(String, String, String)>,
+    hold: Option<(String, Principal, String)>,
     obligation: Option<String>,
     missing: Vec<String>,
     items: BTreeMap<String, BTreeMap<String, Map<String, Value>>>,

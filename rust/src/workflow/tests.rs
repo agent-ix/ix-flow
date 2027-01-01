@@ -29,7 +29,7 @@ fn definition() -> Value {
         "itemSchemas":{"note":{},"system":{},"responses":{}},
         "systemOwnedItemTypes":["system"],"linkSchemas":{"rel":{}},
         "interviews":{"form":{"itemType":"responses","questions":[{"key":"name","type":"text","prompt":"Name","required":true},{"key":"title","type":"text","prompt":"Title","required":true}]}},
-        "governance":{"revision":"method/1","participants":["actor"],"edges":{"draft->publish":{"human":"person","deadline":DEADLINE},"draft->revise":{"automatic":"automatic/1"}}}
+        "governance":{"format":1,"revision":"method/1","participants":[{"issuer":"lab","id":"actor"}],"edges":{"draft->publish":{"human":{"issuer":"lab","id":"person"},"deadline":DEADLINE},"draft->revise":{"automatic":"automatic/1"}}}
     })
 }
 fn facts() -> BTreeMap<String, Proof> {
@@ -60,9 +60,34 @@ fn request(command: Command) -> Request {
         command,
     }
 }
+fn principal(id: &str) -> Principal {
+    Principal {
+        issuer: "lab".into(),
+        id: id.into(),
+    }
+}
 fn cut(q: Request, pin: &Pinned, role: &str) -> Cut {
     let human = role == "permitted_human";
+    let owner = match q.command {
+        Command::Create => "Board",
+        Command::Due | Command::Arm | Command::Close => "M72-DeadlineClockAuthority",
+        Command::Observe
+        | Command::Decide
+        | Command::Approve { .. }
+        | Command::Refuse { .. }
+        | Command::Present { .. } => "M72",
+        _ => "M71",
+    };
     Cut {
+        root: Default::default(),
+        authorization: Proof {
+            authority: "lab".into(),
+            reference: format!("grant/{}", q.key),
+        },
+        cause: Proof {
+            authority: owner.into(),
+            reference: format!("input/{}", q.key),
+        },
         original: q,
         principal: if human { "person" } else { "actor" }.into(),
         actor: if human {
@@ -93,9 +118,9 @@ fn cut(q: Request, pin: &Pinned, role: &str) -> Cut {
         permitted: Some(true),
         read: true,
         read_token: true,
-        human: human.then(|| "person".into()),
+        human: human.then(|| principal("person")),
         presentation: Some((
-            "person".into(),
+            principal("person"),
             "app-ref".into(),
             vec!["approve".into(), "refuse".into()],
         )),
@@ -234,7 +259,7 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
         serde_json::from_value(json!(from)).unwrap()
     };
     if r.state == State::Held {
-        r.hold = Some(("hold".into(), "actor".into(), "ready".into()))
+        r.hold = Some(("hold".into(), principal("actor"), "ready".into()))
     }
     if r.state == State::AwaitingInput {
         r.obligation = Some("publish".into());
@@ -288,6 +313,14 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
         if matches!((gate, n), (false, 15 | 16 | 33 | 34) | (true, 25 | 26)) {
             p.observed = Some("result".into())
         }
+        let issued = matches!(
+            state,
+            GateState::Deferred
+                | GateState::AwaitingAcknowledgement
+                | GateState::Acknowledged
+                | GateState::Refused
+                | GateState::Expired
+        );
         let g = Gate {
             compare: Compare {
                 advance: p.key.clone(),
@@ -296,9 +329,9 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
             },
             state,
             original: p.clone(),
-            token: Some("app-ref".into()),
-            deferred: Some("deferral".into()),
-            presented: None,
+            token: (issued && state != GateState::Expired).then(|| "app-ref".into()),
+            deferred: issued.then(|| "deferral".into()),
+            presented: (state == GateState::AwaitingAcknowledgement).then(|| "presentation".into()),
             outcome: matches!(
                 state,
                 GateState::Acknowledged
@@ -307,9 +340,9 @@ fn fixture(n: u8, gate: bool, from: &str, role: &str) -> (Pinned, Cut, Run) {
                     | GateState::Expired
             )
             .then(|| "result".into()),
-            deadline: Some(DEADLINE.into()),
-            clock: c.clock.clone(),
-            registration: Some("armed".into()),
+            deadline: issued.then(|| DEADLINE.into()),
+            clock: issued.then(|| c.clock.clone().unwrap()),
+            registration: issued.then(|| "armed".into()),
             closed: None,
             evaluated: None,
             missing: needs.into_iter().collect(),
@@ -608,11 +641,26 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
                     }
                     let failure = apply(&bad).expect_err(id);
                     assert_eq!(failure.code, ErrorCode::EvidenceUnknown, "{id}");
-                    assert_eq!(
-                        failure.details["gaps"],
-                        json!([{"clause":guard,"fact":fact,"authority":tail(&entry["authority"]),"cause":cause,"on_unknown":clause["on_unknown"]}]),
-                        "{id}"
-                    );
+                    let gap = json!({"clause":guard,"fact":fact,"authority":tail(&entry["authority"]),"cause":cause,"on_unknown":clause["on_unknown"]});
+                    let gaps = failure.details["gaps"].as_array().unwrap();
+                    assert!(gaps.contains(&gap), "{id}: {gaps:?}");
+                    for reported in gaps {
+                        let clause = table["guards"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|cl| cl["clause"] == reported["clause"])
+                            .unwrap();
+                        assert!(clause["evidence"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|e| e == entry));
+                        assert_eq!(reported["cause"], cause);
+                        assert_eq!(reported["fact"], fact);
+                        assert_eq!(reported["authority"], tail(&entry["authority"]));
+                        assert_eq!(reported["on_unknown"], clause["on_unknown"]);
+                    }
                 }
             }
             let mut wrong = c;
@@ -745,6 +793,7 @@ impl Scenario {
         q.revision = self.revision;
         q.gate = self.compare.clone();
         let mut c = cut(q, &self.pin, role);
+        c.root = self.dir.path().to_owned();
         for (name, id) in &self.records {
             if let Some(fact) = c.facts.get_mut(name) {
                 fact.reference = id.clone()
@@ -983,7 +1032,8 @@ fn decision_authority_and_clock_are_sampled_under_the_final_fence() {
     let q = &c.original;
     assert!(execute(&s.store(), &s.lab, q, None).is_err());
     for change in 0..4 {
-        let mut bad = c.clone();
+        let mut bad = s.offer(c.original.command.clone(), "permitted_human");
+        let denied = bad.original.clone();
         match change {
             0 => bad.actor = ActorKind::Agent,
             1 => bad.human = None,
@@ -999,7 +1049,7 @@ fn decision_authority_and_clock_are_sampled_under_the_final_fence() {
         }
         s.lab
             .register(bad, if change == 3 { DEADLINE } else { BEFORE });
-        assert!(execute(&s.store(), &s.lab, q, None).is_err());
+        assert!(execute(&s.store(), &s.lab, &denied, None).is_err());
     }
     s.lab.register(c.clone(), BEFORE);
     let locked = s.lab.acquire("demo", &q.key).unwrap();
@@ -1133,6 +1183,13 @@ fn native_commands_use_the_joint_compare_and_never_infer_presentation_or_actor()
     );
     c.actor = ActorKind::Human;
     s.lab.register(c, BEFORE);
+    assert_eq!(
+        command(&s, &q, &args, true)["error"]["code"],
+        "gate_token_invalid"
+    );
+    let fresh = s.offer(q.command.clone(), "permitted_human");
+    let q = fresh.original.clone();
+    s.lab.register(fresh, BEFORE);
     let approved = command(&s, &q, &args, true);
     assert_eq!(approved["events"][0]["payload"]["event_kind"], "E287");
     assert_eq!(approved["data"]["phase"], "draft");
@@ -1219,6 +1276,13 @@ fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict() {
         .unwrap()
         .contains("\"event_kind\":\"E505\""));
     c.verdicts.get_mut("checks").unwrap().evaluator = "provider/1".into();
+    c.facts.insert(
+        "evaluator/checks".into(),
+        Proof {
+            authority: "provider/1".into(),
+            reference: "mismatched".into(),
+        },
+    );
     s.lab.register(c, BEFORE);
     assert!(run.advance("demo", "publish").ok());
     assert_eq!(counter.0.get(), 0);
@@ -1273,7 +1337,8 @@ fn two_decisions_at_same_revision_commit_once() {
 fn controls_follow_the_authority_key_capability_version_and_custody_order() {
     use ErrorCode::*;
     let mut s = Scenario::new();
-    s.start();
+    s.defer();
+    s.step(Command::Observe, "gate_reader");
     let command = Command::Cancel {
         reason: "withdraw".into(),
     };
@@ -1336,6 +1401,7 @@ fn controls_follow_the_authority_key_capability_version_and_custody_order() {
         }
         if code == WorkflowControlCustodyPending {
             expected.insert("current_revision");
+            assert_eq!(e.details["pending_reservation"]["id"], s.records["E505"]);
         }
         assert_eq!(
             e.details
@@ -1358,8 +1424,8 @@ fn controls_follow_the_authority_key_capability_version_and_custody_order() {
         }
     }
     let read = s.step(Command::Read, "run_owner");
-    assert_eq!(read.instance.0["stateVersion"], 1);
-    assert_eq!(read.instance.0["lifecycle"], "Active");
+    assert_eq!(read.instance.0["stateVersion"], 3);
+    assert_eq!(read.instance.0["lifecycle"], "AwaitingGate");
     assert!(read.events.is_empty());
 }
 
@@ -1529,6 +1595,7 @@ fn a_changed_owner_or_clock_before_acquisition_never_authorizes_the_staged_actio
     assert!(!std::fs::read_to_string(&path)
         .unwrap()
         .contains("\"event_kind\":\"E287\""));
+    let response = s.offer(response.original.command, "permitted_human");
     s.lab.register(response.clone(), BEFORE);
     let ok = execute(&s.store(), &s.lab, &response.original, None).unwrap();
     s.record(&ok);
@@ -1599,7 +1666,7 @@ fn untimed_gate_rejects_clock_and_wrong_scope_and_presents_once() {
         "presenter",
     );
     shown.presentation = Some((
-        "person".into(),
+        principal("person"),
         token.clone(),
         vec!["approve".into(), "refuse".into()],
     ));

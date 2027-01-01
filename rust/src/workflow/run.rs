@@ -83,10 +83,30 @@ pub(super) fn interview_missing(def: &Definition, r: &Run, name: &str) -> Result
     })
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-7")]
+pub(super) fn verify_verdict(
+    evidence: &BTreeMap<String, Proof>,
+    name: &str,
+    v: &Verdict,
+) -> Result<()> {
+    if evidence
+        .get(&format!("evaluator/{name}"))
+        .is_none_or(|source| {
+            source.authority != v.evaluator
+                || source.reference != v.receipt
+                || v.receipt.trim().is_empty()
+        })
+    {
+        return Err(unknown(name));
+    }
+    Ok(())
+}
+
 #[implements("FR-026-AC-2", "FR-026-AC-7")]
 fn requirements(ctx: &Context<'_>, r: &Run, to: &str) -> Result<Vec<String>> {
     let (transition, rule) = ctx.edge(&r.phase, to)?;
     let mut missing = Vec::new();
+    let mut used = BTreeSet::new();
     for reference in &transition.invariants {
         let evaluator = rule
             .evaluators
@@ -117,9 +137,14 @@ fn requirements(ctx: &Context<'_>, r: &Run, to: &str) -> Result<Vec<String>> {
             .get(reference)
             .filter(|v| v.evaluator == *evaluator && v.input == expected && !v.receipt.is_empty())
             .ok_or_else(|| unknown(reference))?;
+        verify_verdict(&ctx.cut.facts, reference, v)?;
+        used.insert(reference);
         if !v.passed {
             return Err(error(ErrorCode::TransitionInvariantFailed));
         }
+    }
+    if used.len() != ctx.cut.verdicts.len() {
+        return Err(unknown("unscoped verdict"));
     }
     Ok(missing)
 }
@@ -148,7 +173,7 @@ fn change(ctx: &Context<'_>, r: &mut Run) -> Result<(u8, EventKind)> {
         if ctx.cut.actor != ActorKind::Service {
             return Err(error(ErrorCode::SystemOwnedItemHostRequired));
         }
-    } else if !ctx.policy.participants.contains(&ctx.cut.principal) {
+    } else if !ctx.policy.participants.contains(&ctx.cut.identity()) {
         return Err(blocked());
     }
     let result = match cmd {
@@ -373,6 +398,17 @@ fn recover(ctx: &Context<'_>, r: &mut Run) -> Result<u8> {
 
 #[implements("FR-026-AC-2", "FR-026-AC-5")]
 pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
+    selection::resolve(
+        ctx,
+        before,
+        selection::run_rows(before, &ctx.request.command),
+        Binding::run,
+        propose(ctx, before),
+    )
+}
+
+#[implements("FR-026-AC-2", "FR-026-AC-5")]
+fn propose(ctx: &Context<'_>, before: &Run) -> Result<selection::Proposal> {
     use Command::*;
     use EventKind::*;
     let mut r = before.clone();
@@ -491,7 +527,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                 State::AwaitingGate => 23,
                 _ => return Err(blocked()),
             };
-            r.hold = Some((q.key.clone(), ctx.cut.principal.clone(), condition.clone()));
+            r.hold = Some((q.key.clone(), ctx.cut.identity(), condition.clone()));
             r.state = State::Held;
             (n, Some(WorkflowHeld))
         }
@@ -499,7 +535,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             let (key, owner, condition) =
                 r.hold.as_ref().ok_or_else(|| unknown("original hold"))?;
             if hold != key
-                || (&ctx.cut.principal != owner && ctx.cut.delegate_for.as_ref() != Some(owner))
+                || (&ctx.cut.identity() != owner && ctx.cut.delegate_for.as_ref() != Some(owner))
                 || ctx.cut.cleared.as_ref() != Some(condition)
             {
                 return Err(blocked());
@@ -531,23 +567,21 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                 && !(n != 44
                     && matches!(&ctx.cut.custody,Some(Custody::Retained(owner,disposition)) if !owner.is_empty()&&!disposition.is_empty()))
             {
-                return Err(error(ErrorCode::WorkflowControlCustodyPending));
+                return Err(if r.pending.is_some() {
+                    error(ErrorCode::WorkflowControlCustodyPending)
+                } else {
+                    unknown("original effect custody")
+                });
             }
             r.state = State::Cancelled;
             r.cancellation = Some(ctx.id.into());
             (n, Some(WorkflowCancelled))
         }
         Recover => (recover(ctx, &mut r)?, None),
-        _ => {
-            return Err(
-                selection::select(ctx.cut, &[], selection::eligibility(&r, ctx.cut))
-                    .err()
-                    .unwrap_or_else(blocked),
-            )
-        }
+        _ => return Err(blocked()),
     };
     if !matches!(n, 33 | 34) {
         r.revision = bump(r.revision)?
     }
-    ctx.finish(r, Binding::run(n)?, event)
+    Ok((r, n, event))
 }

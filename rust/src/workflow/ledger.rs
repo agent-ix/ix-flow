@@ -15,6 +15,9 @@ struct Record {
     request: Request,
     issuer: String,
     principal: String,
+    authorization: Proof,
+    cause: Proof,
+    evaluators: BTreeMap<String, Verdict>,
     invocation: String,
     assignment: Option<Assignment>,
     definition_hash: String,
@@ -81,6 +84,10 @@ impl Ledger {
         let mut events = BTreeMap::<&str, Vec<Value>>::new();
         for record in &self.records {
             let q = &record.request;
+            provenance(q, &record.issuer, &record.authorization, &record.cause)?;
+            for (name, verdict) in &record.evaluators {
+                run::verify_verdict(&record.evidence, name, verdict)?;
+            }
             if record.previous != previous
                 || !keys.insert((&record.issuer, &q.key))
                 || record.original.is_empty()
@@ -140,6 +147,10 @@ impl Ledger {
                 if e.id != record.original
                     || e.ts != record.at
                     || e.actor.id != record.principal
+                    || e.payload["authority_reference"]
+                        != json!({"kind":"authority","issuer":record.authorization.authority,"issued_id":record.authorization.reference})
+                    || e.payload["causation_event_id"]
+                        != json!({"kind":"event","issuer":record.cause.authority,"issued_id":record.cause.reference})
                     || e.payload["event_id"]["issued_id"] != e.id
                     || e.payload["correlation_id"] != r.invocation
                 {
@@ -337,11 +348,38 @@ fn refuse(
     if let Some(r) = current {
         details["current_revision"] = json!({"value":r.revision});
         if code == ErrorCode::WorkflowControlCustodyPending {
-            details["pending_reservation"] =
-                json!({"id":r.pending.as_ref().map_or(&r.invocation,|p|&p.e505)});
+            let Some(p) = &r.pending else {
+                return unknown("original effect custody");
+            };
+            details["pending_reservation"] = json!({"id":p.e505});
         }
     }
     CoreError::new(code, code.as_str(), details)
+}
+
+/// These are immutable owner records scoped by the fence, independent of
+/// the client's deduplication key and the generated result identity.
+#[implements("FR-026-AC-1", "FR-026-AC-6", "FR-026-AC-7")]
+fn provenance(q: &Request, issuer: &str, grant: &Proof, cause: &Proof) -> Result<()> {
+    use Command::*;
+    let owner = match q.command {
+        Create => "Board",
+        Due | Arm | Close => "M72-DeadlineClockAuthority",
+        Decide | Approve { .. } | Refuse { .. } | Present { .. } => "M72",
+        Observe => "M72",
+        _ => "M71",
+    };
+    if grant.authority != issuer || grant.reference.trim().is_empty() || grant.reference == q.key {
+        return Err(unknown("authority_reference"));
+    }
+    if cause.authority != owner
+        || cause.reference.trim().is_empty()
+        || cause.reference == q.key
+        || (cause.authority == grant.authority && cause.reference == grant.reference)
+    {
+        return Err(unknown("causation_event_id"));
+    }
+    Ok(())
 }
 
 #[implements("FR-026-AC-6", "FR-026-AC-7")]
@@ -512,13 +550,10 @@ fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
         gate::transition(ctx, r)
     } else {
         run::transition(ctx, r).map_err(|e| {
-            if operation(&q.command).is_none() {
+            if operation(&q.command).is_none() || e.code == ErrorCode::EvidenceUnknown {
                 return e;
             }
-            let code = if matches!(
-                e.code,
-                ErrorCode::EvidenceUnknown | ErrorCode::WorkflowControlCustodyPending
-            ) {
+            let code = if e.code == ErrorCode::WorkflowControlCustodyPending {
                 ErrorCode::WorkflowControlCustodyPending
             } else {
                 ErrorCode::WorkflowControlInapplicable
@@ -619,6 +654,12 @@ pub(super) fn transact(
     let fence = authority.acquire(&q.run, &q.key)?;
     let c = fence.cut();
     validate_scope(q, c, None)?;
+    if !c.root.is_absolute()
+        || store.root() != c.root
+        || (c.root.try_exists().map_err(io)? && fs::canonicalize(&c.root).map_err(io)? != c.root)
+    {
+        return Err(unknown("owner state directory"));
+    }
     let _lock = store.lock()?;
     let root = store.root();
     if root.is_symlink() || store.instance_path(&q.run).try_exists().map_err(io)? {
@@ -678,6 +719,7 @@ pub(super) fn transact(
     if c.original != *q {
         return Err(unknown("original request"));
     }
+    provenance(q, &c.issuer, &c.authorization, &c.cause)?;
     if q.command == Command::Create
         && ledger.records.iter().any(|prior| {
             prior.row == "M71-admission"
@@ -734,6 +776,9 @@ pub(super) fn transact(
         request: q.clone(),
         issuer: c.issuer.clone(),
         principal: c.principal.clone(),
+        authorization: c.authorization.clone(),
+        cause: c.cause.clone(),
+        evaluators: BTreeMap::new(),
         invocation: c.invocation.clone(),
         assignment: c.assignment.clone(),
         definition_hash: c.definition_hash.clone(),
@@ -782,9 +827,27 @@ pub(super) fn transact(
             record.event = movement.event;
             record.run = Some(movement.run);
             record.evidence = movement.evidence;
+            for (name, verdict) in &c.verdicts {
+                if record.evidence.contains_key(&format!("evaluator/{name}")) {
+                    record.evaluators.insert(name.clone(), verdict.clone());
+                }
+            }
             Ok(projected)
         }
-        Err(e) if operation(&q.command).is_some() || q.command == Command::Create => {
+        Err(e)
+            if e.code != ErrorCode::EvidenceUnknown
+                && (operation(&q.command).is_some()
+                    || q.command == Command::Create
+                    || matches!(
+                        e.code,
+                        ErrorCode::GateTokenInvalid | ErrorCode::StateVersionMismatch
+                    )
+                    || (matches!(
+                        q.command,
+                        Command::Approve { .. } | Command::Refuse { .. } | Command::Present { .. }
+                    ) && e.code == ErrorCode::WorkflowBlocked
+                        && !e.details.contains_key("selection"))) =>
+        {
             record.refusal = Some((e.code.as_str().into(), e.details.clone()));
             Err(e)
         }

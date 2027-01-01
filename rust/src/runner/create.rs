@@ -124,7 +124,7 @@ impl Runner {
         let name = instance.get("defName").and_then(Value::as_str);
         let reference = instance.get("skillPath");
         let found = if jsv::truthy(reference) {
-            load_skill_with(&self.skill_root(reference)?, &self.js)?
+            crate::skill::load_selected(&self.skill_root(reference)?, &self.js, name, false)?
                 .into_iter()
                 .find(|w| Some(w.pinned.def.name.as_str()) == name)
         } else {

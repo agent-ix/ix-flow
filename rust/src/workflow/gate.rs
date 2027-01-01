@@ -55,12 +55,12 @@ pub(super) fn consumable(mode: GateMode, g: &Gate, p: &Reservation) -> bool {
 
 impl Context<'_> {
     #[implements("FR-026-AC-3", "FR-026-AC-7")]
-    pub(super) fn human(&self, r: &Run) -> Result<&str> {
+    pub(super) fn human(&self, r: &Run) -> Result<&Principal> {
         let p = r.pending()?;
         self.edge(&p.from, &p.to)?
             .1
             .human
-            .as_deref()
+            .as_ref()
             .ok_or_else(|| unknown("human policy"))
     }
 }
@@ -152,7 +152,6 @@ fn account(r: &Run, g: &mut Gate) -> Result<u8> {
 #[implements("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-5", "FR-026-AC-7")]
 pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
     use Command::*;
-    use EventKind::*;
     use GateState::*;
     let mut r = before.clone();
     let q = ctx.request;
@@ -196,6 +195,52 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
         r.gate = Some(g);
         return ctx.movement(r, "M72-admission".into(), None);
     }
+    if matches!(q.command, Arm | Close) {
+        let mut g = r.gate()?.clone();
+        ctx.require("deadline_owner")?;
+        let row = match q.command {
+            Arm if active(g.state)
+                && g.deadline.is_some()
+                && g.deferred.is_some()
+                && g.registration.is_none()
+                && !matches!(r.state, State::Cancelled | State::Completed) =>
+            {
+                r.current_gate()?;
+                check_clock(ctx, &g)?;
+                g.registration = Some(ctx.id.into());
+                "M72-GateDeadlineArmed"
+            }
+            Close
+                if !active(g.state)
+                    && g.outcome.is_some()
+                    && g.registration.is_some()
+                    && g.closed.is_none() =>
+            {
+                g.closed = Some(ctx.id.into());
+                "M72-GateDeadlineClosed"
+            }
+            _ => return Err(blocked()),
+        };
+        g.compare.revision = bump(g.compare.revision)?;
+        r.gate = Some(g);
+        return ctx.movement(r, row.into(), None);
+    }
+    selection::resolve(
+        ctx,
+        before,
+        selection::gate_rows(before, &q.command),
+        Binding::gate,
+        propose(ctx, before),
+    )
+}
+
+#[implements("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-7")]
+fn propose(ctx: &Context<'_>, before: &Run) -> Result<selection::Proposal> {
+    use Command::*;
+    use EventKind::*;
+    use GateState::*;
+    let q = ctx.request;
+    let mut r = before.clone();
     let mut g = before.gate()?.clone();
     if !matches!(q.command, Account | Close) {
         if matches!(q.command, Approve { .. } | Refuse { .. })
@@ -285,10 +330,10 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                 let human = ctx
                     .cut
                     .human
-                    .as_deref()
+                    .as_ref()
                     .ok_or_else(|| unknown("human response"))?;
                 if ctx.cut.actor != ActorKind::Human
-                    || ctx.cut.principal != required
+                    || &ctx.cut.identity() != required
                     || human != required
                     || ctx.cut.role != "permitted_human"
                 {
@@ -309,18 +354,6 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                 (if shown { n + 3 } else { n }, Some(GateAcknowledged))
             }
         }
-        Arm if active(g.state)
-            && g.deadline.is_some()
-            && g.deferred.is_some()
-            && g.registration.is_none() =>
-        {
-            ctx.require("deadline_owner")?;
-            check_clock(ctx, &g)?;
-            g.registration = Some(ctx.id.into());
-            g.compare.revision = bump(g.compare.revision)?;
-            r.gate = Some(g);
-            return ctx.movement(r, "M72-GateDeadlineArmed".into(), None);
-        }
         Due if active(g.state) => {
             check_clock(ctx, &g)?;
             if g.registration.is_none()
@@ -335,18 +368,6 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
             g.outcome = Some(ctx.id.into());
             (n, Some(GateExpired))
         }
-        Close
-            if !active(g.state)
-                && g.outcome.is_some()
-                && g.registration.is_some()
-                && g.closed.is_none() =>
-        {
-            ctx.require("deadline_owner")?;
-            g.closed = Some(ctx.id.into());
-            g.compare.revision = bump(g.compare.revision)?;
-            r.gate = Some(g);
-            return ctx.movement(r, "M72-GateDeadlineClosed".into(), None);
-        }
         Account => (account(&r, &mut g)?, None),
         _ => return Err(blocked()),
     };
@@ -354,5 +375,5 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
         g.compare.revision = bump(g.compare.revision)?
     }
     r.gate = Some(g);
-    ctx.finish(r, Binding::gate(n)?, event)
+    Ok((r, n, event))
 }
