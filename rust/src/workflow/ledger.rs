@@ -407,10 +407,7 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
                 approval,
             }) if implementation == env!("IX_FLOW_SOURCE_REVISION")
                 && implementation.len() == 40
-                && !approval.is_empty() =>
-            {
-                ()
-            }
+                && !approval.is_empty() => {}
             Some(Capability::Disabled(proof)) if !proof.is_empty() => {
                 return Err(refuse(
                     q,
