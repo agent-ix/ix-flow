@@ -390,13 +390,13 @@ fn assert_input(input: &Value, trigger: &str) {
     }
     for (key, value) in body {
         let field = &schema["properties"][key];
+        if let Some(choices) = field["enum"].as_array() {
+            assert!(choices.contains(value), "{trigger} {key} {value}");
+            continue;
+        }
         assert!(
             match field["type"].as_str().unwrap() {
-                "string" =>
-                    value.is_string()
-                        && field["enum"]
-                            .as_array()
-                            .is_none_or(|choices| choices.contains(value)),
+                "string" => value.is_string(),
                 "array" => value
                     .as_array()
                     .is_some_and(|xs| !xs.is_empty() && xs.iter().all(Value::is_object)),
