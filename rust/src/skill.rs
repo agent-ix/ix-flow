@@ -220,6 +220,7 @@ pub(crate) fn load_skill_with(root: &Path, js: &Rc<dyn Peer>) -> Result<Vec<Work
     load_selected(root, js, None, false)
 }
 
+#[implements("FR-026-AC-7")]
 pub(crate) fn load_selected(
     root: &Path,
     js: &Rc<dyn Peer>,

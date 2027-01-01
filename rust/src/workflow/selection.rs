@@ -27,6 +27,7 @@ impl Binding {
     pub fn id(self) -> String {
         format!("{}-B{:02}", self.owner, self.number)
     }
+    #[implements("FR-026-AC-1", "FR-026-AC-2")]
     pub fn run(n: u8) -> Result<Self> {
         let (guard, actor, facts): (_, _, &'static [&'static str]) = match n {
             1 => ("GSystemSeed", "trusted_host", &[R, I]),
@@ -75,6 +76,7 @@ impl Binding {
             facts,
         })
     }
+    #[implements("FR-026-AC-1", "FR-026-AC-3")]
     pub fn gate(n: u8) -> Result<Self> {
         let (guard, actor, facts): (_, _, &'static [&'static str]) = match n {
             1 | 2 | 4 | 6 => ("GPrerequisitesComplete", "workflow_reader", &[G, P, R]),
@@ -103,6 +105,7 @@ impl Binding {
         })
     }
 }
+#[implements("FR-026-AC-1")]
 pub(super) fn owner(fact: &str) -> &str {
     match fact {
         G | D | "E286" | "E287" | "E288" | "E507" | "M72-GateDeadlineDue" => "M72",
@@ -120,6 +123,7 @@ struct Gap<'a> {
     on_unknown: &'a str,
 }
 
+#[implements("FR-026-AC-1")]
 pub(super) fn approved(cut: &Cut) -> Result<()> {
     for name in ["M71", "M72"] {
         if !cut
@@ -139,6 +143,7 @@ pub(super) enum Eligibility<'a> {
     Open(Option<&'a Wait>),
 }
 
+#[implements("FR-026-AC-1")]
 pub(super) fn select(
     cut: &Cut,
     candidates: &[(Binding, bool)],
@@ -219,6 +224,7 @@ pub(super) fn select(
     }
 }
 
+#[implements("FR-026-AC-1")]
 pub(super) fn eligibility<'a>(run: &Run, cut: &'a Cut) -> Eligibility<'a> {
     if matches!(run.state, State::Completed | State::Cancelled) {
         if !matches!(&cut.custody,Some(Custody::Settled(x)) if !x.is_empty()) || cut.wait.is_some()

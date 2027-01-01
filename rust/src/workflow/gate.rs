@@ -13,6 +13,7 @@ pub(crate) enum Route {
     Consume,
 }
 
+#[implements("FR-026-AC-3", "FR-026-AC-8")]
 fn route(mode: GateMode, confirmed: bool) -> Route {
     match (mode, confirmed) {
         (GateMode::Hitl, true) => Route::Consume,
@@ -21,10 +22,12 @@ fn route(mode: GateMode, confirmed: bool) -> Route {
     }
 }
 
+#[implements("FR-026-AC-3", "FR-026-AC-8")]
 pub(crate) fn matches_reference(current: Option<&str>, offered: &str) -> bool {
     !offered.is_empty() && current == Some(offered)
 }
 
+#[implements("FR-026-AC-8")]
 pub(crate) fn local_gate(
     mode: GateMode,
     edge: &crate::definition::Transition,
@@ -41,6 +44,7 @@ pub(crate) fn local_gate(
     Ok(route(mode, record.is_some()))
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-3")]
 pub(super) fn consumable(mode: GateMode, g: &Gate, p: &Reservation) -> bool {
     matches!(
         (route(mode, g.state == GateState::Acknowledged), g.state),
@@ -50,6 +54,7 @@ pub(super) fn consumable(mode: GateMode, g: &Gate, p: &Reservation) -> bool {
 }
 
 impl Context<'_> {
+    #[implements("FR-026-AC-3", "FR-026-AC-7")]
     pub(super) fn human(&self, r: &Run) -> Result<&str> {
         let p = r.pending()?;
         self.edge(&p.from, &p.to)?
@@ -60,6 +65,7 @@ impl Context<'_> {
     }
 }
 
+#[implements("FR-026-AC-3")]
 pub(super) fn shortages(ctx: &Context<'_>, r: &Run) -> Result<BTreeSet<Prerequisite>> {
     let p = r.pending()?;
     let (_, rule) = ctx.edge(&p.from, &p.to)?;
@@ -83,6 +89,7 @@ fn active(s: GateState) -> bool {
     matches!(s, GateState::Deferred | GateState::AwaitingAcknowledgement)
 }
 
+#[implements("FR-026-AC-4")]
 fn check_clock(ctx: &Context<'_>, g: &Gate) -> Result<()> {
     if g.deadline.is_some()
         && (g.clock != ctx.cut.clock
@@ -96,6 +103,7 @@ fn check_clock(ctx: &Context<'_>, g: &Gate) -> Result<()> {
     Ok(())
 }
 
+#[implements("FR-026-AC-3")]
 fn account(r: &Run, g: &mut Gate) -> Result<u8> {
     use GateState::*;
     if matches!(g.state, Acknowledged | AutoAcknowledged) {
@@ -141,6 +149,7 @@ fn account(r: &Run, g: &mut Gate) -> Result<u8> {
     Ok(n)
 }
 
+#[implements("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-5", "FR-026-AC-7")]
 pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
     use Command::*;
     use EventKind::*;

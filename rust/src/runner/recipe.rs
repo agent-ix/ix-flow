@@ -22,7 +22,7 @@ impl Runner {
         }
     }
 
-    #[implements("FR-008-AC-1", "FR-008-AC-2", "FR-008-AC-3")]
+    #[implements("FR-008-AC-1", "FR-008-AC-2", "FR-008-AC-3", "FR-026-AC-8")]
     pub(super) fn try_recipe(&self, id: &str, name: &str) -> Result<Outcome> {
         if let Some((key, revision, gate)) = &self.coordinates {
             let owner = self
@@ -126,6 +126,7 @@ impl Runner {
     }
 }
 
+#[implements("FR-026-AC-8")]
 fn step_command(step: &RecipeStep) -> Result<Command> {
     Ok(match step {
         RecipeStep::Advance { to } => Command::Advance { to: to.clone() },

@@ -5,12 +5,14 @@ use crate::workflow;
 
 impl Runner {
     /// Enroll the owner port for scoped governed operations.
+    #[implements("FR-026-AC-7", "FR-026-AC-8")]
     pub fn with_authority(mut self, owner: Box<dyn Authority>) -> Self {
         self.authority = Some(owner);
         self
     }
 
     /// Supply original operation coordinates to the next Runner call.
+    #[implements("FR-026-AC-8")]
     pub fn with_request(mut self, key: String, revision: u64, gate: Option<Compare>) -> Self {
         self.coordinates = Some((key, revision, gate));
         self
@@ -18,6 +20,7 @@ impl Runner {
 
     /// Submit an explicit internal, control or gate request. No operation
     /// falls back to a local write when owner evidence is unavailable.
+    #[implements("FR-026-AC-8")]
     pub fn governed(&self, id: &str, command: Command) -> Envelope {
         let name = match &command {
             Command::Hold { .. } => "hold",
@@ -34,6 +37,7 @@ impl Runner {
         self.envelope(name, self.protected(id, command, None))
     }
 
+    #[implements("FR-026-AC-8")]
     pub(super) fn governed_object(
         &self,
         id: &str,
@@ -46,6 +50,7 @@ impl Runner {
         }
     }
 
+    #[implements("FR-026-AC-7", "FR-026-AC-8")]
     pub(super) fn protected(
         &self,
         id: &str,

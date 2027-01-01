@@ -148,7 +148,7 @@ impl Store {
     }
 
     /// Reads a run.
-    #[implements("FR-012-AC-1", "FR-012-AC-4")]
+    #[implements("FR-012-AC-1", "FR-012-AC-4", "FR-026-AC-7")]
     pub fn get(&self, id: &str) -> Result<Instance> {
         crate::workflow::check_local(&self.root, id)?;
         self.maybe_get(id)?.ok_or_else(|| {
@@ -161,7 +161,7 @@ impl Store {
     }
 
     /// Writes a new run; an existing id is refused.
-    #[implements("FR-021-AC-2")]
+    #[implements("FR-021-AC-2", "FR-026-AC-7")]
     pub fn create(&self, instance: &Instance) -> Result<()> {
         let given = instance.get("id");
         let id = jsv::string(given);
@@ -341,6 +341,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     )
 }
 
+#[implements("FR-026-AC-6")]
 pub(crate) fn replace(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(

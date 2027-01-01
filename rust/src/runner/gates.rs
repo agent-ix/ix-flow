@@ -137,7 +137,7 @@ impl Runner {
         Ok(reply.as_bool() == Some(true))
     }
 
-    #[implements("FR-005-AC-1", "FR-005-AC-2", "FR-005-AC-3")]
+    #[implements("FR-005-AC-1", "FR-005-AC-2", "FR-005-AC-3", "FR-026-AC-8")]
     pub(super) fn check_transition<'a>(
         &self,
         workflow: &'a Workflow,

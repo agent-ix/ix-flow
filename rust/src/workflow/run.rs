@@ -12,10 +12,12 @@ pub(super) fn item_id(item: &Map<String, Value>) -> Result<&str> {
         .ok_or_else(|| error(ErrorCode::ItemIdRequired))
 }
 
+#[implements("FR-026-AC-5")]
 pub(super) fn settled(c: &Cut) -> bool {
     matches!(&c.custody, Some(Custody::Settled(x)) if !x.is_empty())
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-8")]
 pub(crate) fn edge<'a>(
     def: &'a Definition,
     from: &str,
@@ -26,6 +28,7 @@ pub(crate) fn edge<'a>(
         .find(|e| e.from == from && e.to == to)
 }
 
+#[implements("FR-026-AC-2")]
 pub(super) fn admit(ctx: &Context<'_>) -> Result<Move> {
     ctx.require("run_owner")?;
     if ctx.request.revision != 0 || ctx.request.gate.is_some() {
@@ -58,6 +61,7 @@ pub(super) fn admit(ctx: &Context<'_>) -> Result<Move> {
     )
 }
 
+#[implements("FR-026-AC-2")]
 pub(super) fn interview_missing(def: &Definition, r: &Run, name: &str) -> Result<Vec<String>> {
     let interview = def
         .interviews
@@ -79,6 +83,7 @@ pub(super) fn interview_missing(def: &Definition, r: &Run, name: &str) -> Result
     })
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-7")]
 fn requirements(ctx: &Context<'_>, r: &Run, to: &str) -> Result<Vec<String>> {
     let (transition, rule) = ctx.edge(&r.phase, to)?;
     let mut missing = Vec::new();
@@ -119,6 +124,7 @@ fn requirements(ctx: &Context<'_>, r: &Run, to: &str) -> Result<Vec<String>> {
     Ok(missing)
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-3")]
 fn change(ctx: &Context<'_>, r: &mut Run) -> Result<(u8, EventKind)> {
     let def = &ctx.pinned.def;
     let cmd = &ctx.request.command;
@@ -284,6 +290,7 @@ fn change(ctx: &Context<'_>, r: &mut Run) -> Result<(u8, EventKind)> {
     Ok(result)
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-6")]
 fn recover(ctx: &Context<'_>, r: &mut Run) -> Result<u8> {
     let resumed = r.state == State::Active;
     if !matches!(r.state, State::Advancing | State::Active | State::Completed) {
@@ -364,6 +371,7 @@ fn recover(ctx: &Context<'_>, r: &mut Run) -> Result<u8> {
     Ok(n)
 }
 
+#[implements("FR-026-AC-2", "FR-026-AC-5")]
 pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
     use Command::*;
     use EventKind::*;

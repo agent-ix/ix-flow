@@ -3,6 +3,7 @@
 use super::*;
 
 impl Runner {
+    #[implements("FR-026-AC-2", "FR-026-AC-8")]
     pub(super) fn try_create(&self, input: &CreateInput) -> Result<Outcome> {
         let (workflow, skill_root) = self.resolve_for_create(input)?;
         let def = &workflow.pinned.def;
@@ -52,6 +53,7 @@ impl Runner {
         Ok(Outcome::instance(instance, vec![created]))
     }
 
+    #[implements("FR-026-AC-7")]
     pub(super) fn resolve_for_create(
         &self,
         input: &CreateInput,
@@ -117,7 +119,7 @@ impl Runner {
     }
 
     /// Loads the definition a run is pinned to.
-    #[implements("FR-003-AC-5")]
+    #[implements("FR-003-AC-5", "FR-026-AC-7")]
     pub(super) fn resolve(&self, instance: &Instance) -> Result<Workflow> {
         let name = instance.get("defName").and_then(Value::as_str);
         let reference = instance.get("skillPath");

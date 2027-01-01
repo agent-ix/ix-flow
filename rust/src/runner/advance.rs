@@ -3,7 +3,7 @@
 use super::*;
 
 impl Runner {
-    #[implements("FR-006-AC-1", "FR-006-AC-4", "FR-023-AC-3")]
+    #[implements("FR-006-AC-1", "FR-006-AC-4", "FR-023-AC-3", "FR-026-AC-8")]
     pub(super) fn try_advance(&self, id: &str, to: &str) -> Result<Outcome> {
         let mut current = self.store.read(id, "skillPath")?;
         let workflow = self.resolve(&current)?;

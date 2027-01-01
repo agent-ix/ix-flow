@@ -67,6 +67,7 @@ pub(super) struct Scope {
     deadline: Option<Reference>,
 }
 
+#[implements("FR-026-AC-3")]
 pub(super) fn binding(r: &Run, policy: &Policy) -> Result<Scope> {
     let g = r.gate()?;
     Ok(Scope {
@@ -182,6 +183,7 @@ enum Payload {
 #[serde(transparent)]
 pub(super) struct Qualified(Payload);
 
+#[implements("FR-026-AC-1", "FR-026-AC-4", "FR-026-AC-6")]
 pub(super) fn qualify(
     ctx: &Context<'_>,
     before: Option<&Run>,

@@ -52,6 +52,7 @@ pub(super) struct Move {
     pub projection: bool,
 }
 impl Context<'_> {
+    #[implements("FR-026-AC-1", "FR-026-AC-6")]
     pub(super) fn finish(
         &self,
         run: Run,
@@ -88,6 +89,7 @@ impl Context<'_> {
     ) -> Result<Move> {
         self.record(run, row, output, BTreeMap::new())
     }
+    #[implements("FR-026-AC-1")]
     fn record(
         &self,
         run: Run,
@@ -112,6 +114,7 @@ impl Context<'_> {
         })
     }
 
+    #[implements("FR-026-AC-1", "FR-026-AC-6")]
     fn event(&self, r: &Run, kind: EventKind, evidence: &BTreeMap<String, Proof>) -> Result<Event> {
         let q = self.request;
         let c = self.cut;

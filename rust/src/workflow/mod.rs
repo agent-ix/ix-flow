@@ -2,6 +2,7 @@
 //! carry references and expected coordinates, never an authenticated verdict.
 use crate::definition::{Definition, GateMode, Pinned};
 use crate::error::{CoreError, ErrorCode, Result};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +51,7 @@ enum Prerequisite {
     Interview(String),
 }
 
+#[implements("FR-026-AC-4")]
 fn instant(s: &str) -> bool {
     chrono::DateTime::parse_from_rfc3339(s).is_ok_and(|t| {
         t.to_utc()
@@ -59,6 +61,7 @@ fn instant(s: &str) -> bool {
 }
 
 impl Policy {
+    #[implements("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-7")]
     pub(crate) fn check(&self, def: &Definition) -> bool {
         let mut phases = BTreeSet::new();
         let mut keys = BTreeSet::new();
@@ -498,6 +501,7 @@ struct Run {
 }
 
 impl Run {
+    #[implements("FR-026-AC-6")]
     fn compare(&self) -> Option<Compare> {
         self.gate.as_ref().map(|g| g.compare.clone()).or_else(|| {
             self.pending.as_ref().map(|p| Compare {
@@ -513,6 +517,7 @@ impl Run {
     fn gate(&self) -> Result<&Gate> {
         self.gate.as_ref().ok_or_else(|| unknown("M72-GateBinding"))
     }
+    #[implements("FR-026-AC-2", "FR-026-AC-3")]
     fn current_gate(&self) -> Result<&Gate> {
         let g = self.gate()?;
         let p = self.pending()?;
@@ -527,6 +532,7 @@ impl Run {
     }
 }
 impl Reservation {
+    #[implements("FR-026-AC-6")]
     fn same(&self, b: &Self) -> bool {
         self.key == b.key
             && self.from == b.from
@@ -548,6 +554,7 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    #[implements("FR-026-AC-2")]
     fn edge(&self, from: &str, to: &str) -> Result<(&crate::definition::Transition, &Rule)> {
         let edge = run::edge(&self.pinned.def, from, to)
             .ok_or_else(|| error(ErrorCode::TransitionNotFound))?;
@@ -559,6 +566,7 @@ impl Context<'_> {
                 .ok_or_else(|| unknown("policy"))?,
         ))
     }
+    #[implements("FR-026-AC-7")]
     fn require(&self, role: &str) -> Result<()> {
         if self.cut.role != role || self.cut.permitted != Some(true) {
             return Err(blocked());

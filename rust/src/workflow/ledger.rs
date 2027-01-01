@@ -42,6 +42,7 @@ fn io(e: io::Error) -> CoreError {
 }
 
 impl Ledger {
+    #[implements("FR-026-AC-6")]
     fn open(root: &Path, sync: &dyn Fn(&Path) -> io::Result<()>) -> Result<Self> {
         let path = root.join("governed.json");
         if path.is_symlink() {
@@ -67,6 +68,7 @@ impl Ledger {
         }
         Ok(ledger)
     }
+    #[implements("FR-026-AC-6")]
     fn verify(&self) -> Result<()> {
         if self.version != 1 || self.records.is_empty() {
             return Err(unknown("ledger version"));
@@ -172,6 +174,7 @@ impl Ledger {
             .iter()
             .find(|x| x.issuer == cut.issuer && x.request.key == q.key)
     }
+    #[implements("FR-026-AC-6")]
     fn append(
         &mut self,
         root: &Path,
@@ -193,6 +196,7 @@ impl Ledger {
 
 /// Each live reservation, decision and phase must be backed by its own
 /// original protected occurrence, even when a later snapshot looks complete.
+#[implements("FR-026-AC-6")]
 fn verify_joins(r: &Run, records: &BTreeMap<&str, &Record>) -> Result<()> {
     let issued = |id: &str, number: &str| -> Result<&Record> {
         records
@@ -295,6 +299,7 @@ fn verify_joins(r: &Run, records: &BTreeMap<&str, &Record>) -> Result<()> {
     Ok(())
 }
 
+#[implements("FR-026-AC-6")]
 fn synchronize(root: &Path) -> io::Result<()> {
     for path in root.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         File::open(path)?.sync_all()?;
@@ -302,6 +307,7 @@ fn synchronize(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[implements("FR-026-AC-7", "FR-026-AC-8")]
 pub(crate) fn check_local(root: &Path, id: &str) -> Result<()> {
     if Ledger::open(root, &synchronize)?.current(id).is_some() {
         return Err(unknown("governed request required"));
@@ -317,6 +323,7 @@ fn operation(command: &Command) -> Option<&'static str> {
         _ => None,
     }
 }
+#[implements("FR-026-AC-5")]
 fn refuse(
     q: &Request,
     code: ErrorCode,
@@ -337,6 +344,7 @@ fn refuse(
     CoreError::new(code, code.as_str(), details)
 }
 
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
 fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
     selection::approved(c)?;
     if c.principal.trim().is_empty()
@@ -388,6 +396,7 @@ fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
     Ok(())
 }
 
+#[implements("FR-026-AC-5", "FR-026-AC-6")]
 fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
     let q = ctx.request;
     let control = operation(&q.command).is_some();
@@ -453,6 +462,7 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
     Ok(())
 }
 
+#[implements("FR-026-AC-1", "FR-026-AC-5", "FR-026-AC-7")]
 fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
     use Command::*;
     let q = ctx.request;
@@ -528,6 +538,7 @@ pub(crate) struct Reply {
     pub deferred: bool,
     pub steps: Vec<crate::definition::RecipeStep>,
 }
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
 fn project(
     run: &Run,
     row: &str,
@@ -589,6 +600,7 @@ fn project(
     })
 }
 
+#[implements("FR-026-AC-8")]
 pub(crate) fn execute(
     store: &Store,
     authority: &dyn Authority,
@@ -598,6 +610,7 @@ pub(crate) fn execute(
     transact(store, authority, q, definition, &synchronize)
 }
 
+#[implements("FR-026-AC-6", "FR-026-AC-7")]
 pub(super) fn transact(
     store: &Store,
     authority: &dyn Authority,

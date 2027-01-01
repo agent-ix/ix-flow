@@ -4,7 +4,7 @@ use super::*;
 
 impl Runner {
     /// Adds an item.
-    #[implements("FR-009-AC-1", "FR-009-AC-2")]
+    #[implements("FR-009-AC-1", "FR-009-AC-2", "FR-026-AC-8")]
     pub fn add_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed_object(id, item, |item| Command::Add {
@@ -40,7 +40,7 @@ impl Runner {
     }
 
     /// Seeds a system-owned item from a trusted host.
-    #[implements("FR-022-AC-11")]
+    #[implements("FR-022-AC-11", "FR-026-AC-8")]
     pub fn seed_system_owned_item(&self, id: &str, item_type: &str, item: &Value) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed_object(id, item, |item| Command::Seed {
@@ -81,7 +81,7 @@ impl Runner {
     }
 
     /// Overwrites fields of an item.
-    #[implements("FR-019-AC-1", "FR-019-AC-2", "FR-019-AC-3")]
+    #[implements("FR-019-AC-1", "FR-019-AC-2", "FR-019-AC-3", "FR-026-AC-8")]
     pub fn update_item(&self, id: &str, item_type: &str, target: &str, patch: &Value) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed_object(id, patch, |patch| Command::Update {
@@ -120,7 +120,7 @@ impl Runner {
     }
 
     /// Records a link.
-    #[implements("FR-020-AC-1")]
+    #[implements("FR-020-AC-1", "FR-026-AC-8")]
     pub fn link_items(&self, id: &str, link: &Value) -> Envelope {
         if self.coordinates.is_some() {
             let field = |name: &str| {

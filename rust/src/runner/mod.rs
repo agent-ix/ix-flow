@@ -266,7 +266,7 @@ impl Runner {
     }
 
     /// Reports a run.
-    #[implements("FR-004-AC-1", "FR-004-AC-2")]
+    #[implements("FR-004-AC-1", "FR-004-AC-2", "FR-026-AC-8")]
     pub fn status(&self, id: &str) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed(id, Command::Read);
@@ -312,6 +312,7 @@ impl Runner {
     }
 
     /// Moves a run along a transition, or opens its human gate.
+    #[implements("FR-026-AC-8")]
     pub fn advance(&self, id: &str, to: &str) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed(id, Command::Advance { to: to.into() });
@@ -320,7 +321,7 @@ impl Runner {
     }
 
     /// Approves an open gate.
-    #[implements("FR-006-AC-2", "FR-006-AC-3")]
+    #[implements("FR-006-AC-2", "FR-006-AC-3", "FR-026-AC-8")]
     pub fn ack(&self, id: &str, input: &AckInput) -> Envelope {
         if self.coordinates.is_some() {
             return self.governed(
@@ -334,6 +335,7 @@ impl Runner {
     }
 
     /// Legacy attribution has no independent approval or event authority.
+    #[implements("FR-026-AC-8")]
     fn confirm_local(&self, id: &str, input: &AckInput) -> Result<Outcome> {
         self.mutate(id, "openGates", |current| {
             let open = listed(current, "openGates")?;
@@ -380,6 +382,7 @@ impl Runner {
     }
 
     /// Records interview answers as one item.
+    #[implements("FR-026-AC-8")]
     pub fn record_answers(
         &self,
         id: &str,

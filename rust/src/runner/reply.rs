@@ -44,7 +44,7 @@ fn failure(command: &'static str, error: CoreError) -> Envelope {
 
 /// A payload that is itself a run adds its gates, definition hash and
 /// gate-aware next actions.
-#[implements("FR-011-AC-3")]
+#[implements("FR-011-AC-3", "FR-026-AC-8")]
 fn complete(command: &'static str, outcome: Outcome) -> Result<Envelope> {
     let data = encode(&outcome.data)?;
     let run = run_of(&data);

@@ -473,6 +473,7 @@ fn directories(args: &Args, home: Option<&Path>) -> Result<Dirs, CliError> {
 fn dispatch(argv: Vec<OsString>, io: &mut Io<'_>) -> Result<Outcome, CliError> {
     dispatch_with(argv, io, None)
 }
+#[implements("FR-026-AC-8")]
 fn dispatch_with(
     argv: Vec<OsString>,
     io: &mut Io<'_>,
@@ -708,6 +709,7 @@ pub fn run(
 
 /// Run native dispatch with an independent deployment owner. Command-line
 /// arguments cannot configure this authority.
+#[implements("FR-026-AC-8")]
 pub fn run_with_authority(
     argv: Vec<OsString>,
     cwd: PathBuf,
