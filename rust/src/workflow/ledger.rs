@@ -597,6 +597,47 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
     Ok(())
 }
 
+fn gate_action(command: &Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        Propose
+            | Evaluate
+            | Decide
+            | Present { .. }
+            | Approve { .. }
+            | Refuse { .. }
+            | Arm
+            | Due
+            | Close
+            | Account
+    )
+}
+
+/// T17 retains processed denials, including permission decisions made
+/// before row selection. A missing precondition is still retryable.
+#[implements("FR-026-AC-1", "FR-026-AC-3", "FR-026-AC-6")]
+fn definitive(c: &Cut, err: &CoreError) -> bool {
+    let command = &c.original.command;
+    if err.code == ErrorCode::EvidenceUnknown
+        || err.details.get("selection").and_then(Value::as_str) == Some("waiting")
+    {
+        return false;
+    }
+    if operation(command).is_some()
+        || *command == Command::Create
+        || matches!(
+            err.code,
+            ErrorCode::GateTokenInvalid | ErrorCode::StateVersionMismatch
+        )
+    {
+        return true;
+    }
+    gate_action(command)
+        && err.code == ErrorCode::WorkflowBlocked
+        && (c.permitted == Some(false) || !matches!(command, Command::Evaluate))
+}
+
 #[implements("FR-026-AC-1", "FR-026-AC-5", "FR-026-AC-7")]
 fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
     use Command::*;
@@ -634,19 +675,7 @@ fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
         return ctx.movement(r.clone(), "read".into(), None);
     }
     compare(ctx, r)?;
-    if matches!(
-        q.command,
-        Propose
-            | Evaluate
-            | Decide
-            | Present { .. }
-            | Approve { .. }
-            | Refuse { .. }
-            | Arm
-            | Due
-            | Close
-            | Account
-    ) {
+    if gate_action(&q.command) {
         gate::transition(ctx, r)
     } else {
         run::transition(ctx, r).map_err(|e| {
@@ -977,21 +1006,7 @@ pub(super) fn transact(
             }
             Ok(projected)
         }
-        Err(e)
-            if e.code != ErrorCode::EvidenceUnknown
-                && (operation(&q.command).is_some()
-                    || q.command == Command::Create
-                    || matches!(
-                        e.code,
-                        ErrorCode::GateTokenInvalid | ErrorCode::StateVersionMismatch
-                    )
-                    || (matches!(
-                        q.command,
-                        Command::Approve { .. } | Command::Refuse { .. } | Command::Present { .. }
-                    ) && e.code == ErrorCode::WorkflowBlocked
-                        && e.details.get("selection").and_then(Value::as_str)
-                            != Some("waiting"))) =>
-        {
+        Err(e) if definitive(c, &e) => {
             record.refusal = Some(Refusal {
                 code: e.code.as_str().into(),
                 message: e.message.clone(),

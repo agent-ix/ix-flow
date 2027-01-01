@@ -519,3 +519,42 @@ fn published_governance_format_accepts_the_example_and_rejects_unqualified_names
         assert!(parse_definition(input).is_err());
     }
 }
+
+#[trace("FR-026-AC-1", "FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-7")]
+#[test]
+fn a_denied_decide_is_final_even_if_permission_is_restored() {
+    for (to, event) in [("publish", "E286"), ("revise", "E288")] {
+        let mut s = Scenario::new();
+        s.start();
+        s.step(Command::Advance { to: to.into() }, "run_owner");
+        s.step(Command::Propose, "workflow_reader");
+        s.step(Command::Evaluate, "workflow_reader");
+        let before = bytes(&s);
+        let mut c = s.offer(Command::Decide, "gate_owner");
+        c.permitted = None;
+        assert_eq!(submit(&s, &c).unwrap_err().code, ErrorCode::EvidenceUnknown);
+        assert_eq!(bytes(&s), before);
+        c.permitted = Some(false);
+        let rejection = submit(&s, &c).unwrap_err();
+        assert_eq!(rejection.code, ErrorCode::WorkflowBlocked);
+        let sealed = bytes(&s);
+        let journal: Value = serde_json::from_slice(&sealed).unwrap();
+        let last = journal["records"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["refusal"]["code"], rejection.code.as_str());
+        assert!(last["event"].is_null() && last["run"].is_null());
+        c.permitted = Some(true);
+        let replay = submit(&s, &c).unwrap_err();
+        assert_eq!(replay.code, rejection.code);
+        assert_eq!(replay.message, rejection.message);
+        assert_eq!(replay.details, rejection.details);
+        c.original.command = Command::Evaluate;
+        assert_eq!(
+            submit(&s, &c).unwrap_err().code,
+            ErrorCode::WorkflowKeyConflict
+        );
+        assert_eq!(bytes(&s), sealed);
+        let accepted = s.step(Command::Decide, "gate_owner");
+        assert_eq!(accepted.events.len(), 1);
+        assert_eq!(accepted.events[0].payload["event_kind"], event);
+    }
+}
