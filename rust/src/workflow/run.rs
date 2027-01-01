@@ -415,7 +415,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
         }
         Commit if r.state == State::Advancing => {
             let g = r.current_gate()?;
-            let p = r.pending()?;
+            let p = r.pending()?.clone();
             if !matches!(
                 g.state,
                 GateState::Acknowledged | GateState::AutoAcknowledged
@@ -438,7 +438,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                 .ok_or_else(|| unknown("phase"))?
                 .terminal;
             r.phase = p.to.clone();
-            r.committed = Some((p.clone(), ctx.id.into()));
+            r.committed = Some((p, ctx.id.into()));
             r.pending = None;
             r.state = if terminal {
                 State::Completed

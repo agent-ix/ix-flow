@@ -2,7 +2,6 @@
 //! carry references and expected coordinates, never an authenticated verdict.
 use crate::definition::{Definition, GateMode, Pinned};
 use crate::error::{CoreError, ErrorCode, Result};
-use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -559,3 +558,6 @@ fn digest<T: Serialize>(x: &T) -> Result<String> {
         crate::json::canonical(&encode(x)?).as_bytes(),
     ))
 }
+
+#[cfg(test)]
+mod tests;

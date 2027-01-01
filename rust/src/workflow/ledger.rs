@@ -390,6 +390,7 @@ fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Reply {
     pub instance: Instance,
     pub events: Vec<Event>,
