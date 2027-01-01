@@ -979,9 +979,16 @@ pub(super) fn transact(
         refusal: None,
         previous: ledger.head.clone(),
     };
-    let delayed = if let Some(r) =
-        current.filter(|_| q.command == Command::Account && c.permitted == Some(true))
-    {
+    // Only a displaced generation may use a historical gate compare. A
+    // stale same-generation revision takes the ordinary T14/T17 path.
+    let delayed = if let Some(r) = current.filter(|r| {
+        q.command == Command::Account
+            && c.permitted == Some(true)
+            && q.revision == r.revision
+            && q.gate.as_ref().is_some_and(|expected| {
+                expected.generation < r.generation || r.compare().as_ref() == Some(expected)
+            })
+    }) {
         let id = gate_source(&c.facts)?;
         let source = ledger
             .records

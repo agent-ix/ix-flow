@@ -193,8 +193,12 @@ fn original_sources_survive_only_their_exact_release_or_cancellation() {
         }
         let mut duplicate = c.clone();
         duplicate.original.key = "another".into();
-        let _ = rejected(&s, &duplicate);
         assert_eq!(bytes(&s), sealed);
+        if n.is_multiple_of(2) {
+            assert_eq!(rejected(&s, &duplicate).code, ErrorCode::WorkflowBlocked);
+        } else {
+            assert_stale(&s, &duplicate);
+        }
     }
 }
 
@@ -263,6 +267,17 @@ fn stale_gate_after_refusal_or_expiry_cannot_be_displaced() {
     }
 }
 
+fn assert_stale(s: &Scenario, c: &Cut) {
+    s.lab.register(c.clone(), BEFORE);
+    let refusal = execute(&s.store(), &s.lab, &c.original, None).unwrap_err();
+    assert_eq!(refusal.code, ErrorCode::StateVersionMismatch);
+    assert_eq!(refusal.details["current_gate"], json!(s.compare));
+    assert_eq!(refusal.details["current_revision"], s.revision);
+    let replay = rejected(s, c);
+    assert_eq!(replay.code, refusal.code);
+    assert_eq!(replay.details, refusal.details);
+}
+
 #[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-5", "FR-026-AC-6")]
 #[test]
 fn stale_account_after_cancellation_does_not_strand_the_current_timer() {
@@ -279,9 +294,7 @@ fn stale_account_after_cancellation_does_not_strand_the_current_timer() {
         "invoking_controller",
     );
     let stale = account(&mut s, &armed);
-    let refusal = rejected(&s, &stale);
-    assert_eq!(refusal.code, ErrorCode::EvidenceUnknown);
-    assert_eq!(refusal.details["fact"], "current gate revision");
+    assert_stale(&s, &stale);
     let current = account(&mut s, &shown);
     let committed = submit(&mut s, current);
     assert_eq!(committed.instance.0["binding"], "M72-B23");
