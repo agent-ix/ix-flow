@@ -1092,13 +1092,25 @@ fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict() {
         "checks".into(),
         Verdict {
             evaluator: "provider/2".into(),
-            input: "changed".into(),
+            input: digest(&json!([
+                "demo",
+                1,
+                s.pin.content_hash,
+                "draft",
+                "publish",
+                c.original.key,
+                "checks",
+                {},
+                [],
+                {}
+            ]))
+            .unwrap(),
             passed: true,
             receipt: "mismatched".into(),
         },
     );
     let q = c.original.clone();
-    s.lab.register(c, BEFORE);
+    s.lab.register(c.clone(), BEFORE);
     let run = crate::runner::Runner::new(s.dir.path().into(), Path::new("."))
         .with_peer(counter.clone(), vec!["checks".into()])
         .with_request(q.key, q.revision, q.gate)
@@ -1111,6 +1123,10 @@ fn unenrolled_scripts_and_shadowing_cannot_supply_a_governed_verdict() {
     assert!(!std::fs::read_to_string(s.dir.path().join("governed.json"))
         .unwrap()
         .contains("\"event_kind\":\"E505\""));
+    c.verdicts.get_mut("checks").unwrap().evaluator = "provider/1".into();
+    s.lab.register(c, BEFORE);
+    assert!(run.advance("demo", "publish").ok());
+    assert_eq!(counter.0.get(), 0);
 }
 
 #[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6")]
@@ -1156,4 +1172,343 @@ fn two_decisions_at_same_revision_commit_once() {
             .count(),
         1
     )
+}
+#[trace("FR-026-AC-5", "FR-026-AC-6")]
+#[test]
+fn controls_follow_the_authority_key_capability_version_and_custody_order() {
+    use ErrorCode::*;
+    let mut s = Scenario::new();
+    s.start();
+    let command = Command::Cancel {
+        reason: "withdraw".into(),
+    };
+    let mut first = None;
+    for (code, extra) in [
+        (WorkflowControlDenied, None),
+        (WorkflowControlAuthorityUnverified, None),
+        (WorkflowControlUnsupported, Some("capability_evidence")),
+        (WorkflowControlCapabilityUnverified, None),
+        (StateVersionMismatch, Some("current_revision")),
+        (WorkflowControlInapplicable, Some("current_revision")),
+        (WorkflowControlCustodyPending, Some("pending_reservation")),
+        (WorkflowControlKeyConflict, None),
+    ] {
+        let mut c = s.offer(command.clone(), "invoking_controller");
+        match code {
+            WorkflowControlDenied => {
+                c.permitted = Some(false);
+                c.capability = None;
+            }
+            WorkflowControlAuthorityUnverified => {
+                c.permitted = None;
+                c.capability = None;
+            }
+            WorkflowControlUnsupported => {
+                c.capability = Some(Capability::Disabled("disabled".into()));
+                c.original.revision = 0;
+                first = Some(c.original.key.clone());
+            }
+            WorkflowControlCapabilityUnverified => {
+                c.capability = None;
+                c.original.revision = 0;
+            }
+            StateVersionMismatch => c.original.revision = 0,
+            WorkflowControlInapplicable => {
+                c.original.command = Command::Resume {
+                    hold: "absent".into(),
+                }
+            }
+            WorkflowControlCustodyPending => c.custody = None,
+            WorkflowControlKeyConflict => {
+                c.original.key = first.clone().unwrap();
+                c.capability = None;
+            }
+            _ => unreachable!(),
+        }
+        let q = c.original.clone();
+        s.lab.register(c, BEFORE);
+        let e = execute(&s.store(), &s.lab, &q, None).unwrap_err();
+        assert_eq!(e.code, code);
+        let mut expected = BTreeSet::from([
+            "code",
+            "operation",
+            "run",
+            "request_key",
+            "expected_revision",
+        ]);
+        if let Some(name) = extra {
+            expected.insert(name);
+        }
+        if code == WorkflowControlCustodyPending {
+            expected.insert("current_revision");
+        }
+        assert_eq!(
+            e.details
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(e.details["code"], code.as_str());
+    }
+    let read = s.step(Command::Read, "run_owner");
+    assert_eq!(read.instance.0["stateVersion"], 1);
+    assert_eq!(read.instance.0["lifecycle"], "Active");
+    assert!(read.events.is_empty());
+}
+
+#[trace("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-7")]
+#[test]
+fn neighboring_machines_only_read_bound_receipts() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let before = std::fs::read(s.dir.path().join("governed.json")).unwrap();
+    for consumer in [
+        Consumer::Duty("duty".into(), "Board/intent".into()),
+        Consumer::Assurance,
+        Consumer::Qualification,
+    ] {
+        let mut c = s.offer(Command::Read, "observer");
+        c.read_token = false;
+        c.consumer = Some(consumer.clone());
+        let q = c.original.clone();
+        s.lab.register(c, BEFORE);
+        let response = execute(&s.store(), &s.lab, &q, None).unwrap();
+        assert_eq!(
+            response.instance.0["records"]["deferred"],
+            s.records["E286"]
+        );
+        assert!(!response.instance.0.to_string().contains(&token));
+        assert!(response.events.is_empty());
+        let mut c = s.offer(
+            Command::Approve {
+                token: token.clone(),
+            },
+            "permitted_human",
+        );
+        c.consumer = Some(consumer);
+        c.read_token = false;
+        let q = c.original.clone();
+        s.lab.register(c, BEFORE);
+        assert!(execute(&s.store(), &s.lab, &q, None).is_err());
+    }
+    assert_eq!(
+        before,
+        std::fs::read(s.dir.path().join("governed.json")).unwrap()
+    );
+    let mut s = Scenario::new();
+    let assignment = Assignment {
+        role: ("reviewer".into(), "v1".into()),
+        task: ("task".into(), "v1".into()),
+        case: ("task".into(), "work".into(), "v3".into()),
+        assignment: ("assigned".into(), 3),
+    };
+    let mut c = s.offer(Command::Create, "run_owner");
+    c.assignment = Some(assignment.clone());
+    c.current_assignment = c.assignment.clone();
+    let q = c.original.clone();
+    s.lab.register(c, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &q, Some(&s.pin)).unwrap();
+    assert_eq!(admitted.events[0].payload["assignment_epoch"]["value"], 3);
+    for mismatch in 0..5 {
+        let mut c = s.offer(Command::Read, "observer");
+        let mut observer = assignment.clone();
+        match mismatch {
+            0 => observer.assignment.1 += 1,
+            1 => observer.task.1 = "changed".into(),
+            2 => observer.role.1 = "changed".into(),
+            3 => observer.case.2 = "changed".into(),
+            _ => (),
+        }
+        c.assignment = Some(assignment.clone());
+        c.current_assignment = c.assignment.clone();
+        c.read_token = false;
+        c.consumer = Some(Consumer::Board(observer));
+        let q = c.original.clone();
+        s.lab.register(c, BEFORE);
+        assert_eq!(execute(&s.store(), &s.lab, &q, None).is_ok(), mismatch == 4);
+    }
+}
+
+#[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn recipe_steps_have_independent_keys_and_stop_at_the_original_reservation() {
+    let mut s = Scenario::new();
+    let mut d = definition();
+    d["recipes"] = json!({"start":{"steps":[{"command":"add-item","type":"note","item":{"id":"a"}},{"command":"advance","to":"revise"},{"command":"add-item","type":"note","item":{"id":"b"}}]}});
+    s.pin = parse_definition(d).unwrap();
+    s.start();
+    let root = s.offer(
+        Command::Recipe {
+            name: "start".into(),
+        },
+        "run_owner",
+    );
+    let key = root.original.key.clone();
+    s.lab.register(root, BEFORE);
+    let mut first = s.offer(
+        Command::Add {
+            kind: "note".into(),
+            item: item("a"),
+        },
+        "participant",
+    );
+    first.original.key = format!("{key}/0");
+    s.lab.register(first, BEFORE);
+    let mut second = s.offer(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    second.original.key = format!("{key}/1");
+    second.original.revision += 1;
+    s.lab.register(second, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_request(key, 1, None)
+        .with_authority(Box::new(s.lab.clone()));
+    for replay in [false, true] {
+        let result = encode(&runner.run_recipe("demo", "start")).unwrap();
+        assert_eq!(result["data"]["binding"], "M71-B10", "{result}");
+        assert_eq!(result["data"]["replay"], replay);
+        assert_eq!(
+            result["events"].as_array().unwrap().len(),
+            if replay { 0 } else { 2 }
+        );
+    }
+}
+
+#[trace("FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6", "FR-026-AC-7")]
+#[test]
+fn a_changed_owner_or_clock_before_acquisition_never_authorizes_the_staged_action() {
+    struct Paused {
+        lab: Lab,
+        ready: Arc<std::sync::Barrier>,
+    }
+    impl Authority for Paused {
+        fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+            self.ready.wait();
+            self.ready.wait();
+            self.lab.acquire(run, key)
+        }
+    }
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let read_key = format!("request/{}", s.sequence);
+    let (disclosure, _) = s.lab.0.lock().unwrap()[&read_key].clone();
+    let response = s.offer(Command::Approve { token }, "permitted_human");
+    let stale = |s: &Scenario, original: &Cut, updated: Cut, time: &str| {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let staged = Paused {
+            lab: s.lab.clone(),
+            ready: barrier.clone(),
+        };
+        s.lab.register(original.clone(), BEFORE);
+        let q = original.original.clone();
+        let store = s.store();
+        let attempt = std::thread::spawn(move || execute(&store, &staged, &q, None));
+        barrier.wait();
+        s.lab.register(updated, time);
+        barrier.wait();
+        assert!(attempt.join().unwrap().is_err());
+    };
+    let mut revoked = disclosure.clone();
+    revoked.read_token = false;
+    stale(&s, &disclosure, revoked, BEFORE);
+    let mut revoked = response.clone();
+    revoked.human = None;
+    stale(&s, &response, revoked, BEFORE);
+    stale(&s, &response, response.clone(), DEADLINE);
+    let path = s.dir.path().join("governed.json");
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"event_kind\":\"E287\""));
+    s.lab.register(response.clone(), BEFORE);
+    let ok = execute(&s.store(), &s.lab, &response.original, None).unwrap();
+    s.record(&ok);
+    s.step(Command::Recover, "run_owner");
+    let commit = s.offer(Command::Commit, "run_owner");
+    let mut changed = commit.clone();
+    changed.custody = None;
+    stale(&s, &commit, changed, BEFORE);
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"event_kind\":\"E285\""));
+}
+
+#[trace("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6")]
+#[test]
+fn untimed_gate_rejects_clock_and_wrong_scope_and_presents_once() {
+    let mut s = Scenario::new();
+    let mut d = definition();
+    d["governance"]["edges"]["draft->publish"]
+        .as_object_mut()
+        .unwrap()
+        .remove("deadline");
+    s.pin = parse_definition(d).unwrap();
+    let token = s.defer();
+    let same = s.step(Command::Propose, "workflow_reader");
+    assert!(same.events.is_empty());
+    assert_eq!(same.instance.0["openGates"][0]["token"], token);
+    for (command, role) in [
+        (Command::Arm, "deadline_owner"),
+        (Command::Due, "deadline_owner"),
+        (
+            Command::Approve {
+                token: "unrelated".into(),
+            },
+            "permitted_human",
+        ),
+    ] {
+        let c = s.offer(command, role);
+        let q = c.original.clone();
+        s.lab.register(c, DEADLINE);
+        assert!(execute(&s.store(), &s.lab, &q, None).is_err());
+    }
+    let mut wrong = s.offer(
+        Command::Approve {
+            token: token.clone(),
+        },
+        "permitted_human",
+    );
+    wrong.original.gate.as_mut().unwrap().generation += 1;
+    let q = wrong.original.clone();
+    s.lab.register(wrong, DEADLINE);
+    assert_eq!(
+        execute(&s.store(), &s.lab, &q, None).unwrap_err().code,
+        ErrorCode::GateTokenInvalid
+    );
+    let mut shown = s.offer(
+        Command::Present {
+            token: token.clone(),
+        },
+        "presenter",
+    );
+    shown.presentation = Some((
+        "person".into(),
+        token.clone(),
+        vec!["approve".into(), "refuse".into()],
+    ));
+    let q = shown.original.clone();
+    s.lab.register(shown, DEADLINE);
+    let first = execute(&s.store(), &s.lab, &q, None).unwrap();
+    s.record(&first);
+    let retry = execute(&s.store(), &s.lab, &q, None).unwrap();
+    assert_eq!(first.events[0].payload["event_kind"], "E506");
+    assert!(retry.events.is_empty());
+    assert_eq!(first.instance.0["receipt"], retry.instance.0["receipt"]);
+    let outcome = s.step(
+        Command::Approve {
+            token: token.clone(),
+        },
+        "permitted_human",
+    );
+    assert_eq!(outcome.instance.0["binding"], "M72-B14");
+    let spent = s.offer(Command::Approve { token }, "permitted_human");
+    let q = spent.original.clone();
+    s.lab.register(spent, DEADLINE);
+    assert_eq!(
+        execute(&s.store(), &s.lab, &q, None).unwrap_err().code,
+        ErrorCode::GateTokenInvalid
+    );
 }

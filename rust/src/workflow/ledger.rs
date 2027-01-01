@@ -427,7 +427,7 @@ fn compare(ctx: &Context<'_>, r: &Run) -> Result<()> {
             CoreError::new(
                 ErrorCode::StateVersionMismatch,
                 "run revision changed",
-                json!({"current_revision":r.revision}),
+                json!({"current_revision":r.revision,"reservation":r.pending.as_ref().map(|p|&p.e505),"outcome":r.gate.as_ref().and_then(|g|g.outcome.as_ref().or(g.deferred.as_ref())),"committed":r.committed.as_ref().map(|(_,id)|id)}),
             )
         });
     }

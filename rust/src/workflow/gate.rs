@@ -149,7 +149,16 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
     let q = ctx.request;
     if matches!(q.command, Propose) {
         ctx.require("workflow_reader")?;
-        if r.state != State::Advancing || r.gate.is_some() {
+        if let Some(g) = &r.gate {
+            if r.state != State::Cancelled
+                && (active(g.state) || matches!(g.state, Proposed | Open))
+            {
+                r.current_gate()?;
+                return ctx.movement(r, "read".into(), None);
+            }
+            return Err(blocked());
+        }
+        if r.state != State::Advancing {
             return Err(blocked());
         }
         let p = r.pending()?;
