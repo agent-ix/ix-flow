@@ -236,7 +236,7 @@ pub(super) fn transition(ctx: &Context<'_>, before: &Run) -> Result<Move> {
                     g.clock = ctx.cut.clock.clone();
                     check_clock(ctx, &g)?
                 }
-                g.token = Some(format!("ack_{}", ctx.id));
+                g.token = Some(ctx.gate_reference.into());
                 g.deferred = Some(ctx.id.into());
                 g.state = Deferred;
                 (9, Some(GateDeferred))

@@ -53,13 +53,38 @@ struct Version {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Scope {
-    run: String,
-    definition: String,
+pub(super) struct Scope {
+    run: Reference,
+    definition_revision: Reference,
     transition: Reservation,
-    expected_run_revision: u64,
-    gate: Compare,
-    policy: String,
+    run_revision: Version,
+    gate: Reference,
+    advance: Reference,
+    generation: Version,
+    gate_revision: Version,
+    actor_policy: Reference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deadline: Option<Reference>,
+}
+
+pub(super) fn binding(r: &Run, policy: &Policy) -> Result<Scope> {
+    let g = r.gate()?;
+    Ok(Scope {
+        run: reference(&r.id),
+        definition_revision: reference(&r.definition),
+        transition: g.original.clone(),
+        run_revision: Version { value: r.revision },
+        gate: reference(&format!("{}/{}", r.id, g.compare.generation)),
+        advance: reference(&g.original.e505),
+        generation: Version {
+            value: g.compare.generation,
+        },
+        gate_revision: Version {
+            value: g.compare.revision,
+        },
+        actor_policy: reference(&policy.revision),
+        deadline: g.deadline.as_deref().map(reference),
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,17 +190,7 @@ pub(super) fn qualify(
     use Command::*;
     let Some(r) = before else { return Ok(None) };
     let q = ctx.request;
-    let scope = || -> Result<Scope> {
-        let g = r.gate()?;
-        Ok(Scope {
-            run: r.id.clone(),
-            definition: r.definition.clone(),
-            transition: g.original.clone(),
-            expected_run_revision: q.revision,
-            gate: g.compare.clone(),
-            policy: ctx.policy.revision.clone(),
-        })
-    };
+    let scope = || binding(r, ctx.policy);
     let actor = Principal {
         issuer: ctx.cut.issuer.clone(),
         id: ctx.cut.principal.clone(),

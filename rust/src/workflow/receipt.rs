@@ -122,12 +122,7 @@ impl Context<'_> {
         let mut subject = "workflow_run";
         let mut subject_id = r.id.clone();
         let mut revision = r.revision;
-        let gate = || -> Result<Value> {
-            let g = r.gate()?;
-            Ok(
-                json!({"run":r.id,"definition_revision":r.definition,"advance":g.original.e505,"generation":g.compare.generation,"gate_revision":g.compare.revision,"from":g.original.from,"to":g.original.to}),
-            )
-        };
+        let gate = || input::binding(r, self.policy);
         let token = || -> Result<Value> {
             Ok(reference(
                 "gate_reference",

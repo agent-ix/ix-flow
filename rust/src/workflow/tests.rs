@@ -120,6 +120,7 @@ fn context<'a>(p: &'a Pinned, c: &'a Cut, now: &'a str) -> Context<'a> {
         policy: p.def.governance.as_ref().unwrap(),
         now,
         id: "evt_local",
+        gate_reference: "application-reference",
         previous: GENESIS_HASH,
     }
 }
@@ -361,6 +362,52 @@ fn cols(line: &str) -> Vec<&str> {
     line.trim_matches('|').split('|').map(str::trim).collect()
 }
 
+fn assert_input(input: &Value, trigger: &str) {
+    assert_eq!(input["kind"], trigger);
+    let owner = if trigger.starts_with("M71") {
+        "workflow-run"
+    } else {
+        "workflow-gate"
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../spec/machines/{owner}/{trigger}.md"));
+    let doc = std::fs::read_to_string(path).unwrap();
+    let schema: Value = serde_json::from_str(
+        doc.split("```json")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let body = input["payload"].as_object().unwrap();
+    for name in schema["required"].as_array().unwrap() {
+        assert!(
+            body.contains_key(name.as_str().unwrap()),
+            "{trigger} {name}"
+        );
+    }
+    for (key, value) in body {
+        let field = &schema["properties"][key];
+        assert!(
+            match field["type"].as_str().unwrap() {
+                "string" =>
+                    value.is_string()
+                        && field["enum"]
+                            .as_array()
+                            .is_none_or(|choices| choices.contains(value)),
+                "array" => value
+                    .as_array()
+                    .is_some_and(|xs| !xs.is_empty() && xs.iter().all(Value::is_object)),
+                "object" => value.as_object().is_some_and(|v| !v.is_empty()),
+                _ => false,
+            },
+            "{trigger} {key}"
+        );
+    }
+}
+
 #[trace(
     "FR-026-AC-1",
     "FR-026-AC-2",
@@ -428,6 +475,46 @@ fn published_rows_select_exact_moves_and_require_every_declared_owner() {
             };
             let m = apply(&c).unwrap_or_else(|e| panic!("{id}: {e:?}"));
             assert_eq!(m.row, id);
+            let trigger = tail(&row["event"]);
+            let local = super::input::qualify(
+                &context(
+                    &pin,
+                    &c,
+                    if trigger == "M72-GateDeadlineDue" {
+                        DEADLINE
+                    } else {
+                        BEFORE
+                    },
+                ),
+                Some(&r),
+                &m,
+            )
+            .unwrap();
+            if trigger.starts_with('M') {
+                assert_input(&encode(&local.unwrap()).unwrap(), trigger);
+            } else if gate && n <= 7 {
+                let expected = match r
+                    .pending()
+                    .unwrap()
+                    .supplemental
+                    .as_ref()
+                    .map(|(name, _)| name.as_str())
+                {
+                    None => "E505",
+                    Some("item.system_seeded") => "E292",
+                    Some("items.linked") => "E293",
+                    Some("interview.answers_recorded") => "E289",
+                    _ => unreachable!(),
+                };
+                assert_eq!(trigger, expected);
+                assert_eq!(
+                    encode(&local.unwrap()).unwrap()["kind"],
+                    "M72-GatePrerequisiteEvidence"
+                );
+            } else {
+                assert!(local.is_none());
+                assert!(m.evidence.contains_key(trigger), "{id}");
+            }
             let next = if gate {
                 json!(m.run.gate().unwrap().state)
             } else {
@@ -812,6 +899,14 @@ fn original_outcomes_survive_held_and_unobserved_deferrals() {
                 if held { "Held" } else { "Advancing" }
             );
             s.step(Command::Close, "deadline_owner");
+            let ledger: Value =
+                serde_json::from_slice(&std::fs::read(s.dir.path().join("governed.json")).unwrap())
+                    .unwrap();
+            let inputs = ledger["records"].as_array().unwrap();
+            for name in ["M72-GateDeadlineArmed", "M72-GateDeadlineClosed"] {
+                let record = inputs.iter().find(|r| r["input"]["kind"] == name).unwrap();
+                assert_input(&record["input"], name);
+            }
             if held {
                 s.step(Command::Resume { hold }, "invoking_controller");
             }
@@ -1511,4 +1606,119 @@ fn untimed_gate_rejects_clock_and_wrong_scope_and_presents_once() {
         execute(&s.store(), &s.lab, &q, None).unwrap_err().code,
         ErrorCode::GateTokenInvalid
     );
+}
+
+#[trace("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-7")]
+#[test]
+fn partial_answers_and_proposed_supplements_stay_with_the_original_phase() {
+    use Command::*;
+    let mut s = Scenario::new();
+    let mut d = definition();
+    d["governance"]["edges"]["draft->publish"]["prerequisites"] =
+        json!([{"seed":"system"},{"link":{"kind":"rel","source":"a","target":"b"}}]);
+    d["transitions"][0]["invariants"] = json!(["interview.complete:form"]);
+    d["governance"]["edges"]["draft->publish"]["evaluators"] =
+        json!({"interview.complete:form":"ix-flow/interview.complete@1"});
+    s.pin = parse_definition(d).unwrap();
+    s.start();
+    let bad = s.offer(
+        Advance {
+            to: "elsewhere".into(),
+        },
+        "run_owner",
+    );
+    s.lab.register(bad.clone(), BEFORE);
+    assert_eq!(
+        execute(&s.store(), &s.lab, &bad.original, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::TransitionNotFound
+    );
+    let advance = Advance {
+        to: "publish".into(),
+    };
+    let partial = s.step(advance.clone(), "run_owner");
+    assert_eq!(
+        partial.instance.0["missing"],
+        json!(["form:name", "form:title"])
+    );
+    assert!(partial.events.is_empty());
+    for id in ["a", "b"] {
+        s.step(
+            Add {
+                kind: "note".into(),
+                item: item(id),
+            },
+            "participant",
+        );
+    }
+    for (key, binding) in [("name", "M71-B13"), ("title", "M71-B12")] {
+        let answers = Answer {
+            interview: "form".into(),
+            answers: Map::from_iter([(key.into(), json!("answer"))]),
+        };
+        let answer = s.step(answers, "participant");
+        assert_eq!(answer.instance.0["binding"], binding);
+        let payload = &answer.events[0].payload["payload"];
+        assert_eq!(payload["question_identities"][0]["key"], key);
+        assert_eq!(payload["responses"][0]["value"], "answer");
+    }
+    let contender = s.offer(advance.clone(), "run_owner");
+    let reserved = s.step(advance, "run_owner");
+    let e505 = &reserved.events[0].id;
+    s.lab.register(contender.clone(), BEFORE);
+    let stale = execute(&s.store(), &s.lab, &contender.original, None).unwrap_err();
+    assert_eq!(stale.code, ErrorCode::StateVersionMismatch);
+    assert_eq!(stale.details["reservation"], *e505);
+    s.step(Propose, "workflow_reader");
+    let seed = Seed {
+        kind: "system".into(),
+        item: item("s"),
+    };
+    let mut untrusted = s.offer(seed.clone(), "trusted_host");
+    untrusted.actor = ActorKind::Agent;
+    s.lab.register(untrusted.clone(), BEFORE);
+    assert_eq!(
+        execute(&s.store(), &s.lab, &untrusted.original, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::SystemOwnedItemHostRequired
+    );
+    s.step(seed, "trusted_host");
+    assert_eq!(
+        s.step(Evaluate, "workflow_reader").instance.0["binding"],
+        "M72-B03"
+    );
+    let linked = s.step(
+        Link {
+            kind: "rel".into(),
+            source: "a".into(),
+            target: "b".into(),
+        },
+        "participant",
+    );
+    assert_eq!(linked.instance.0["binding"], "M71-B38");
+    let complete = s.step(Evaluate, "workflow_reader");
+    assert_eq!(complete.instance.0["binding"], "M72-B04");
+    assert_eq!(complete.instance.0["records"]["advance"], *e505);
+    let deferred = s.step(Decide, "gate_owner");
+    assert_eq!(deferred.instance.0["phase"], "draft");
+    assert_eq!(deferred.instance.0["gate"]["generation"], 1);
+}
+
+#[trace("FR-026-AC-1", "FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-6")]
+#[test]
+fn a_mismatched_pending_phase_or_result_cannot_be_consumed() {
+    let (pin, c, base) = fixture(16, false, "Advancing", "run_owner");
+    for difference in 0..5 {
+        let mut r = base.clone();
+        match difference {
+            0 => r.pending.as_mut().unwrap().to = "revise".into(),
+            1 => r.phase = "revise".into(),
+            2 => r.gate.as_mut().unwrap().original.e505 = "other".into(),
+            3 => r.pending.as_mut().unwrap().observed = Some("other".into()),
+            _ => r.gate.as_mut().unwrap().state = GateState::AutoAcknowledged,
+        }
+        assert!(run::transition(&context(&pin, &c, BEFORE), &r).is_err());
+    }
 }

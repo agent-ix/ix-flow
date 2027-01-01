@@ -701,6 +701,8 @@ pub(super) fn transact(
         .find_map(|x| x.event.as_ref())
         .map_or(GENESIS_HASH, |e| e.hash.as_str());
     let id = format!("evt_{}", uuid::Uuid::new_v4());
+    // Public receipt identities and access-scoped gate references are independent.
+    let gate_reference = format!("ack_{}", uuid::Uuid::new_v4());
     let now = fence.now()?;
     if !instant(&now) {
         return Err(unknown("UTC clock"));
@@ -712,6 +714,7 @@ pub(super) fn transact(
         policy,
         now: &now,
         id: &id,
+        gate_reference: &gate_reference,
         previous,
     };
     let mut record = Record {

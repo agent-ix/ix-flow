@@ -543,6 +543,7 @@ struct Context<'a> {
     policy: &'a Policy,
     now: &'a str,
     id: &'a str,
+    gate_reference: &'a str,
     previous: &'a str,
 }
 
