@@ -38,6 +38,60 @@ standalone operation. No earlier event implies an advancing reservation.
 
 ## Inputs
 
+### Definition contract
+
+The optional top-level `governance` object SHALL use format 1 below.
+Omission selects standalone execution. A present null, unsupported format,
+missing required field, unknown field, invalid principal, undeclared edge
+or inconsistent rule rejects the definition before any extension loads.
+There is no fallback to standalone execution. The definition digest includes
+the normalized declaration. The owner must independently approve the exact
+digest and bind the invocation and protected directory under one fence.
+
+| Field | Meaning |
+|---|---|
+| `format` | Required integer `1`, the serialization format. |
+| `revision` | Required nonblank immutable governing policy revision, independent of the format and definition version. |
+| `participants` | Required nonempty array of issuer-qualified principals allowed to supply participant inputs. Each principal has exactly two nonblank strings, `issuer` and `id`. Compare both exactly. |
+| `bootstrap` | Optional name of a declared system-owned item type required before activation. |
+| `edges` | Required object with one key for each distinct declared transition, formed by joining its exact source and target phase names with `->`. No extra keys. No edge leaves a terminal phase. |
+
+An edge SHALL declare exactly one rule matching its transition's
+`defaultGate`. For `hitl`, `human` is the required issuer-qualified
+principal. An optional `deadline` is an absolute RFC 3339 UTC timestamp
+with three fractional digits and trailing `Z`. Omission means untimed.
+For `auto` or `full-auto`, `automatic` is a nonblank approved rule
+reference. Automatic edges cannot declare a human or deadline.
+
+The optional `prerequisites` array lists single-key objects. A `seed`
+names a declared system-owned type. An `interview` names a declared
+interview. A `link` object gives a declared link `kind` and nonempty
+`source` and `target` item IDs. The optional `evaluators` map binds each
+full invariant reference, including its argument, to a nonblank versioned
+evaluator identity. It is required when the transition has invariants.
+Omitted arrays and maps are empty. Neither a principal nor a rule reference
+in this declaration supplies a grant, provider verdict or human action.
+
+For example, this fragment governs a workflow with a single `hitl` edge.
+
+```json
+{
+  "governance": {
+    "format": 1,
+    "revision": "publication/3",
+    "participants": [{"issuer": "editorial", "id": "author"}],
+    "edges": {
+      "draft->publish": {
+        "human": {"issuer": "editorial", "id": "reviewer"},
+        "deadline": "2031-04-05T12:00:00.000Z"
+      }
+    }
+  }
+}
+```
+
+### Operations
+
 The Runner and native command adapter accept an original request key, run
 identity and expected revision, operation, and applicable gate revision and
 generation. The operation includes the command arguments or an original
