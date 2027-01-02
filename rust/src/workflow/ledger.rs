@@ -979,6 +979,126 @@ pub(crate) fn m71_original_readback<Q, T>(
     ))
 }
 
+/// Read an immutable M71 E284 original under the authenticated initiating
+/// duty consumer. Flow resolves the run and key from that protected original.
+pub(crate) fn m71_duty_readback<Q, T>(
+    store: &Store,
+    authority: &dyn Authority,
+    proof: &Proof,
+    query: &Q,
+    visit: impl FnOnce(&M71DutyReadCut, &M71OriginalReceipt, &Q) -> T,
+) -> Result<T> {
+    if proof.authority != "ix-flow" || proof.reference.trim().is_empty() {
+        return Err(unknown("M71 admission identity"));
+    }
+    if !store.root().is_absolute()
+        || store.root().is_symlink()
+        || (store.root().try_exists().map_err(io)?
+            && fs::canonicalize(store.root()).map_err(io)? != store.root())
+    {
+        return Err(unknown("owner state directory"));
+    }
+    let (read_request, admission_request) = {
+        let ledger = Ledger::open(store.root(), &synchronize)?;
+        let admission = m71_admission_record(&ledger, proof)?;
+        let current = ledger
+            .current(&admission.request.run)
+            .ok_or_else(|| unknown("M71 workflow run"))?;
+        (
+            Request {
+                run: current.id.clone(),
+                key: admission.request.key.clone(),
+                revision: current.revision,
+                gate: None,
+                command: Command::Read,
+            },
+            admission.request.clone(),
+        )
+    };
+
+    let fence = authority.acquire(&read_request.run, &read_request.key)?;
+    let cut = fence.cut();
+    validate_scope(&read_request, cut, None)?;
+    let duty = match cut.consumer.as_ref() {
+        Some(Consumer::Duty(duty, invocation))
+            if !cut.read_token && !duty.trim().is_empty() && invocation == &cut.invocation =>
+        {
+            duty
+        }
+        _ => return Err(unknown("M68 observation scope")),
+    };
+    provenance(&read_request, &cut.issuer, &cut.authorization, &cut.cause)?;
+    if cut.assignment != cut.current_assignment
+        || cut.original != read_request
+        || !cut.read
+        || cut.invocation.trim().is_empty()
+        || cut.definition_hash.trim().is_empty()
+    {
+        return Err(unknown("M68 original request"));
+    }
+    if !cut.root.is_absolute()
+        || store.root() != cut.root
+        || (cut.root.try_exists().map_err(io)?
+            && fs::canonicalize(&cut.root).map_err(io)? != cut.root)
+    {
+        return Err(unknown("owner state directory"));
+    }
+    if store
+        .instance_path(&read_request.run)
+        .try_exists()
+        .map_err(io)?
+    {
+        return Err(unknown("store identity"));
+    }
+
+    let _lock = store.lock()?;
+    let ledger = Ledger::open(store.root(), &synchronize)?;
+    let admission = m71_admission_record(&ledger, proof)?;
+    let current = ledger
+        .current(&read_request.run)
+        .ok_or_else(|| unknown("M71 workflow run"))?;
+    let event = admission
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("M71 E284 original"))?;
+    if admission.request != admission_request
+        || admission.request.run != read_request.run
+        || admission.request.key != read_request.key
+        || admission.assignment != cut.assignment
+        || admission.invocation != cut.invocation
+        || admission.definition_hash != cut.definition_hash
+        || current.invocation != cut.invocation
+        || current.definition != cut.definition_hash
+        || current.assignment != cut.assignment
+        || current.revision != read_request.revision
+    {
+        return Err(unknown("M68 admission binding"));
+    }
+    let receipt = m71_original_receipt(admission, event)?;
+    Ok(visit(
+        &M71DutyReadCut {
+            original: read_request,
+            admission_request,
+            authorization: cut.authorization.clone(),
+            cause: cut.cause.clone(),
+            invocation: cut.invocation.clone(),
+            definition_hash: cut.definition_hash.clone(),
+            principal: cut.principal.clone(),
+            actor: cut.actor.clone(),
+            role: cut.role.clone(),
+            issuer: cut.issuer.clone(),
+            assignment: cut.assignment.clone(),
+            current_assignment: cut.current_assignment.clone(),
+            duty: duty.clone(),
+            consumer: Consumer::Duty(duty.clone(), cut.invocation.clone()),
+            read: true,
+            read_token: false,
+        },
+        &receipt,
+        query,
+    ))
+}
+
 fn m71_admission_record<'a>(ledger: &'a Ledger, proof: &Proof) -> Result<&'a Record> {
     let mut records = ledger.records.iter().filter(|record| {
         record.row == "M71-admission"
@@ -1009,10 +1129,7 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
     let effect_intent = &wire["effect_intent_id"];
     let case_revision = &wire["case_revision"];
     let assignment_epoch = &wire["assignment_epoch"];
-    let assignment = record
-        .assignment
-        .as_ref()
-        .ok_or_else(|| unknown("M71 E284 assignment"))?;
+    let assignment = record.assignment.as_ref();
     let revision = wire["subject_revision"]["value"]
         .as_u64()
         .ok_or_else(|| unknown("M71 E284 subject revision"))?;
@@ -1042,9 +1159,14 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
         || !issued(effect_intent, "effect_intent", "Board")
         || invocation != record.invocation
         || wire["correlation_id"] != record.invocation
-        || !issued(case_revision, "case_revision", "Board")
-        || case_revision["issued_id"] != assignment.case.2
-        || assignment_epoch["value"] != assignment.assignment.1
+        || match assignment {
+            Some(assignment) => {
+                !issued(case_revision, "case_revision", "Board")
+                    || case_revision["issued_id"] != assignment.case.2
+                    || assignment_epoch["value"] != assignment.assignment.1
+            }
+            None => !case_revision.is_null() || !assignment_epoch.is_null(),
+        }
         || record.original != event.id
     {
         return Err(unknown("M71 E284 receipt binding"));
@@ -1058,8 +1180,8 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
         hash: event.hash.clone(),
         subject_id: subject_id.to_owned(),
         subject_revision: revision,
-        case_revision: assignment.case.2.clone(),
-        assignment_epoch: assignment.assignment.1,
+        case_revision: assignment.map(|assignment| assignment.case.2.clone()),
+        assignment_epoch: assignment.map(|assignment| assignment.assignment.1),
         correlation_id: record.invocation.clone(),
         effect_intent_kind: effect_intent["kind"].as_str().unwrap().to_owned(),
         effect_intent_issuer: effect_intent["issuer"].as_str().unwrap().to_owned(),
@@ -1909,9 +2031,11 @@ fn locate_decision(
     if admission_event.payload["event_kind"] != "E284"
         || admission.definition_hash != record.definition_hash
         || admission.invocation != record.invocation
+        || admission.request.run != record.request.run
     {
         return Err(unknown("workflow admission binding"));
     }
+    let admission_receipt = m71_original_receipt(admission, admission_event)?;
     Ok(LocatedDecision {
         read_request: Request {
             run: record.request.run.clone(),
@@ -1936,6 +2060,7 @@ fn locate_decision(
             subject_revision: event.payload["subject_revision"]["value"]
                 .as_u64()
                 .ok_or_else(|| unknown("workflow decision revision"))?,
+            admission: admission_receipt,
         },
     })
 }
@@ -2070,6 +2195,15 @@ fn transact_inner(
         && (!matches!(c.consumer.as_ref(), Some(Consumer::Assurance)) || c.read_token)
     {
         return Err(unknown("assurance observation scope"));
+    }
+    if expected_decision.is_some()
+        && (current.is_none_or(|run| run.revision != q.revision) || c.original != *q)
+    {
+        return Err(CoreError::new(
+            ErrorCode::StateVersionMismatch,
+            "assurance read revision changed",
+            json!({"requested_revision":q.revision,"current_revision":current.map(|run|run.revision)}),
+        ));
     }
     if expected_qualification.is_some()
         && (!matches!(c.consumer.as_ref(), Some(Consumer::Qualification)) || c.read_token)

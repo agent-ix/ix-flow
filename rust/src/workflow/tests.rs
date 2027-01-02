@@ -1694,9 +1694,17 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
     wrong_key.original.key = "another-key".into();
     let mut wrong_consumer = owner_read.clone();
     wrong_consumer.consumer = None;
+    let mut wrong_revision = owner_read.clone();
+    wrong_revision.original.revision += 1;
     let mut token_read = owner_read.clone();
     token_read.read_token = true;
-    for wrong_cut in [wrong_run, wrong_key, wrong_consumer, token_read] {
+    for wrong_cut in [
+        wrong_run,
+        wrong_key,
+        wrong_consumer,
+        wrong_revision,
+        token_read,
+    ] {
         let authority = Lab::default();
         authority.register(wrong_cut, BEFORE);
         let wrong_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
@@ -1719,6 +1727,10 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
             assert_eq!(reply.instance.0["records"]["outcome"], original.reference);
             assert_eq!(event.id, original.reference);
             assert_eq!(event.event_kind, "E287");
+            assert_eq!(event.admission.event_kind, "E284");
+            assert_eq!(event.admission.subject_id, "demo");
+            assert_eq!(event.admission.effect_intent_id, "Board/intent");
+            assert_eq!(event.admission.definition_hash, s.pin.content_hash);
             assert_eq!(
                 query,
                 &(
@@ -1815,8 +1827,8 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
             assert_eq!(receipt.schema_version, "1");
             assert_eq!(receipt.subject_id, "demo");
             assert_eq!(receipt.subject_revision, 0);
-            assert_eq!(receipt.case_revision, "v3");
-            assert_eq!(receipt.assignment_epoch, 7);
+            assert_eq!(receipt.case_revision.as_deref(), Some("v3"));
+            assert_eq!(receipt.assignment_epoch, Some(7));
             assert_eq!(receipt.effect_intent_kind, "effect_intent");
             assert_eq!(receipt.effect_intent_issuer, "Board");
             assert_eq!(receipt.effect_intent_id, "Board/intent");
@@ -1859,6 +1871,62 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
     assert!(missing.is_err());
     assert!(!visited);
     assert!(!missing_root.exists());
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn m71_duty_readback_returns_original_admission_under_duty_fence() {
+    let mut s = Scenario::new();
+    let admission = s.offer(Command::Create, "run_owner");
+    let admission_request = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &admission_request, Some(&s.pin)).unwrap();
+    let original = qualified_proof(&admitted.events[0].id);
+    let mut read = s.offer(Command::Read, "duty_reader");
+    read.original.key = admission_request.key.clone();
+    read.consumer = Some(Consumer::Duty(
+        "M68/duty-instance".into(),
+        "Board/intent".into(),
+    ));
+    read.read_token = false;
+    read.presentation = None;
+    let owner_read = read.clone();
+    s.lab.register(read, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()));
+    let before = std::fs::read(s.dir.path().join("governed.json")).unwrap();
+    let receipt = runner
+        .with_m71_duty_readback(&original, &(), |cut, receipt, _| {
+            assert!(s.lab.0.try_lock().is_err());
+            assert_eq!(cut.original.run, admission_request.run);
+            assert_eq!(cut.admission_request, admission_request);
+            assert_eq!(cut.duty, "M68/duty-instance");
+            assert_eq!(cut.invocation, "Board/intent");
+            assert!(matches!(cut.consumer, Consumer::Duty(_, _)));
+            assert!(!cut.read_token);
+            assert_eq!(receipt.id, admitted.events[0].id);
+            assert_eq!(receipt.case_revision, None);
+            assert_eq!(receipt.assignment_epoch, None);
+            receipt.clone()
+        })
+        .unwrap();
+    let replay = runner
+        .with_m71_duty_readback(&original, &(), |_, receipt, _| receipt.clone())
+        .unwrap();
+    assert_eq!(receipt, replay);
+    assert_eq!(
+        std::fs::read(s.dir.path().join("governed.json")).unwrap(),
+        before
+    );
+
+    let mut wrong_invocation = owner_read;
+    wrong_invocation.consumer = Some(Consumer::Duty("M68/duty-instance".into(), "foreign".into()));
+    let authority = Lab::default();
+    authority.register(wrong_invocation, BEFORE);
+    let refused = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(authority))
+        .with_m71_duty_readback(&original, &(), |_, _, _| panic!("unbound duty visited"));
+    assert!(refused.is_err());
 }
 
 fn qualified_proof(id: &str) -> Proof {
