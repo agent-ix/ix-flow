@@ -552,6 +552,10 @@ pub struct M71OriginalReceipt {
     pub subject_id: String,
     /// Workflow run subject revision.
     pub subject_revision: u64,
+    /// Board case revision bound by the original admission.
+    pub case_revision: String,
+    /// Board assignment epoch bound by the original admission.
+    pub assignment_epoch: u64,
     /// M71 invocation correlation identity.
     pub correlation_id: String,
     /// Exact effect intent kind.

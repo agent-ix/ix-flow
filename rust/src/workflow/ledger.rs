@@ -875,8 +875,14 @@ pub(crate) fn m71_original_readback<Q, T>(
     if proof.authority != "ix-flow" || proof.reference.trim().is_empty() {
         return Err(unknown("M71 admission identity"));
     }
+    if !store.root().is_absolute()
+        || store.root().is_symlink()
+        || (store.root().try_exists().map_err(io)?
+            && fs::canonicalize(store.root()).map_err(io)? != store.root())
+    {
+        return Err(unknown("owner state directory"));
+    }
     let (read_request, admission_request) = {
-        let _lock = store.lock()?;
         let ledger = Ledger::open(store.root(), &synchronize)?;
         let admission = m71_admission_record(&ledger, proof)?;
         let current = ledger
@@ -901,6 +907,7 @@ pub(crate) fn m71_original_readback<Q, T>(
         Some(Consumer::Board(assignment)) if !cut.read_token => assignment,
         _ => return Err(unknown("M29 observation scope")),
     };
+    provenance(&read_request, &cut.issuer, &cut.authorization, &cut.cause)?;
     if cut.assignment.as_ref() != Some(assignment)
         || cut.current_assignment.as_ref() != Some(assignment)
         || cut.original != read_request
@@ -916,6 +923,13 @@ pub(crate) fn m71_original_readback<Q, T>(
             && fs::canonicalize(&cut.root).map_err(io)? != cut.root)
     {
         return Err(unknown("owner state directory"));
+    }
+    if store
+        .instance_path(&read_request.run)
+        .try_exists()
+        .map_err(io)?
+    {
+        return Err(unknown("store identity"));
     }
 
     let _lock = store.lock()?;
@@ -990,8 +1004,15 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
         value["kind"] == kind && value["issuer"] == issuer
     };
     let subject = &wire["subject_id"];
+    let run_identity = &wire["payload"]["run_identity"];
     let definition = &wire["payload"]["definition"];
     let effect_intent = &wire["effect_intent_id"];
+    let case_revision = &wire["case_revision"];
+    let assignment_epoch = &wire["assignment_epoch"];
+    let assignment = record
+        .assignment
+        .as_ref()
+        .ok_or_else(|| unknown("M71 E284 assignment"))?;
     let revision = wire["subject_revision"]["value"]
         .as_u64()
         .ok_or_else(|| unknown("M71 E284 subject revision"))?;
@@ -1009,15 +1030,21 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
         || wire["event_id"]["kind"] != "event"
         || wire["event_id"]["issuer"] != "ix-flow"
         || wire["event_id"]["issued_id"] != event.id
+        || event.kind != "workflow.created"
         || wire["subject_kind"] != "workflow_run"
         || !issued(subject, "workflow_run", "ix-flow")
         || subject_id != record.request.run
+        || !issued(run_identity, "workflow_run", "ix-flow")
+        || run_identity["issued_id"] != subject_id
         || revision != 0
         || !issued(definition, "definition", "ix-flow")
         || definition_id != record.definition_hash
         || !issued(effect_intent, "effect_intent", "Board")
         || invocation != record.invocation
         || wire["correlation_id"] != record.invocation
+        || !issued(case_revision, "case_revision", "Board")
+        || case_revision["issued_id"] != assignment.case.2
+        || assignment_epoch["value"] != assignment.assignment.1
         || record.original != event.id
     {
         return Err(unknown("M71 E284 receipt binding"));
@@ -1031,6 +1058,8 @@ fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalRec
         hash: event.hash.clone(),
         subject_id: subject_id.to_owned(),
         subject_revision: revision,
+        case_revision: assignment.case.2.clone(),
+        assignment_epoch: assignment.assignment.1,
         correlation_id: record.invocation.clone(),
         effect_intent_kind: effect_intent["kind"].as_str().unwrap().to_owned(),
         effect_intent_issuer: effect_intent["issuer"].as_str().unwrap().to_owned(),

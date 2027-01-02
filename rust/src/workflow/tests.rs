@@ -1737,7 +1737,7 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
     assert_eq!(std::fs::read(ledger_path).unwrap(), before);
 }
 
-#[trace("FR-026-AC-6", "FR-026-AC-8", "SWM-2133")]
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
 #[test]
 fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
     let mut s = Scenario::new();
@@ -1764,6 +1764,7 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
     read.read_token = false;
     read.presentation = None;
     let request = read.original.clone();
+    let owner_read = read.clone();
     s.lab.register(read, BEFORE);
     let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
         .with_authority(Box::new(s.lab.clone()));
@@ -1779,6 +1780,22 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
         .with_m71_original_readback(&wrong_proof, &(), |_, _, _| visited = true)
         .is_err());
     assert!(!visited);
+
+    let mut token_read = owner_read.clone();
+    token_read.read_token = true;
+    let mut missing_grant = owner_read.clone();
+    missing_grant.authorization.reference.clear();
+    let mut wrong_cause = owner_read.clone();
+    wrong_cause.cause.reference = request.key.clone();
+    for bad_cut in [token_read, missing_grant, wrong_cause] {
+        let authority = Lab::default();
+        authority.register(bad_cut, BEFORE);
+        let refused = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+            .with_authority(Box::new(authority))
+            .with_m71_original_readback(&original, &(), |_, _, _| visited = true);
+        assert!(refused.is_err());
+        assert!(!visited);
+    }
 
     let receipt = runner
         .with_m71_original_readback(&original, &(), |cut, receipt, query| {
@@ -1798,6 +1815,8 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
             assert_eq!(receipt.schema_version, "1");
             assert_eq!(receipt.subject_id, "demo");
             assert_eq!(receipt.subject_revision, 0);
+            assert_eq!(receipt.case_revision, "v3");
+            assert_eq!(receipt.assignment_epoch, 7);
             assert_eq!(receipt.effect_intent_kind, "effect_intent");
             assert_eq!(receipt.effect_intent_issuer, "Board");
             assert_eq!(receipt.effect_intent_id, "Board/intent");
@@ -1831,6 +1850,15 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
         .with_m71_original_readback(&original, &(), |_, _, _| visited = true);
     assert!(refused.is_err());
     assert!(!visited);
+
+    let missing_root = s.dir.path().join("missing-read-root");
+    let missing =
+        crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("missing-read-root"))
+            .with_authority(Box::new(s.lab.clone()))
+            .with_m71_original_readback(&original, &(), |_, _, _| visited = true);
+    assert!(missing.is_err());
+    assert!(!visited);
+    assert!(!missing_root.exists());
 }
 
 fn qualified_proof(id: &str) -> Proof {
