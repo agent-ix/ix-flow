@@ -319,11 +319,12 @@ fn qualification_readback_accepts_a_later_displacing_commit_after_multiple_relea
     );
     s.step(Propose, "workflow_reader");
     s.step(Evaluate, "workflow_reader");
-    s.step(Decide, "gate_owner");
+    let latest_gate_key = format!("request/{}", s.sequence + 1);
+    let latest_gate = s.step(Decide, "gate_owner");
     s.step(Recover, "run_owner");
     let committed = s.step(Commit, "run_owner");
     let accounting = account(&mut s, &original_gate);
-    let read_key = accounting.original.key.clone();
+    assert_ne!(accounting.original.key, latest_gate_key);
     let reservation = original_gate.instance.0["records"]["advance"]
         .as_str()
         .unwrap()
@@ -332,12 +333,17 @@ fn qualification_readback_accepts_a_later_displacing_commit_after_multiple_relea
     assert_eq!(accounting_row.instance.0["binding"], "M72-B18");
 
     let request = QualificationReadRequest {
-        gate: None,
-        receipts: vec![super::qualified_proof(&committed.events[0].id)],
+        gate: Some(super::qualified_proof(&latest_gate.events[0].id)),
+        receipts: vec![
+            super::qualified_proof(&s.records["E284"]),
+            super::qualified_proof(&latest_gate.events[0].id),
+            super::qualified_proof(&committed.events[0].id),
+        ],
         accounting_for: vec![super::qualified_proof(&reservation)],
         no_phase_commit_for: Vec::new(),
     };
-    let runner = super::qualification_runner(&mut s, &read_key, Some(Consumer::Qualification));
+    let runner =
+        super::qualification_runner(&mut s, &latest_gate_key, Some(Consumer::Qualification));
     let receipt = runner
         .with_qualification_readback(&request, &(), |_, _, _, readback| {
             readback.accounting[0].clone()
