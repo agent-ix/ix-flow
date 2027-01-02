@@ -855,8 +855,437 @@ pub(crate) fn assurance_readback<Q, T>(
         &synchronize,
         Some(gate_proof),
         Some(&mut observe),
+        None,
+        None,
     )?;
     result.ok_or_else(|| unknown("assurance readback callback"))
+}
+
+/// Read exact qualification originals while retaining the Flow owner fence
+/// through the caller's M76 observation. The visitor receives no event payload
+/// or gate token.
+#[implements("FR-026-AC-6", "FR-026-AC-8")]
+pub(crate) fn qualification_readback<Q, T>(
+    store: &Store,
+    authority: &dyn Authority,
+    requested: &QualificationReadRequest,
+    query: &Q,
+    visit: impl FnOnce(&QualificationReadCut, &Reply, &Q, &QualificationReadback) -> T,
+) -> Result<T> {
+    let located = locate_qualification(store, requested, &synchronize)?;
+    let mut result = None;
+    let mut visit = Some(visit);
+    let mut observe = |cut: &Cut, reply: &Reply, readback: &QualificationReadback| {
+        if let Some(visit) = visit.take() {
+            let safe_cut = QualificationReadCut::from_owner(cut, located.admission_request.clone());
+            result = Some(visit(&safe_cut, reply, query, readback));
+        }
+    };
+    transact_inner(
+        store,
+        authority,
+        &located.read_request,
+        None,
+        &synchronize,
+        None,
+        None,
+        Some(requested),
+        Some(&mut observe),
+    )?;
+    result.ok_or_else(|| unknown("qualification readback callback"))
+}
+
+struct LocatedQualification {
+    read_request: Request,
+    admission_request: Request,
+}
+
+fn locate_qualification(
+    store: &Store,
+    requested: &QualificationReadRequest,
+    sync: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<LocatedQualification> {
+    let _lock = store.lock()?;
+    let ledger = Ledger::open(store.root(), sync)?;
+    let gate_record = qualification_record(&ledger, &requested.gate)?;
+    let gate_event = gate_record
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification gate original"))?;
+    if !matches!(
+        gate_event.payload["event_kind"].as_str(),
+        Some("E286" | "E287" | "E288" | "E507")
+    ) || !gate_record.row.starts_with("M72-")
+    {
+        return Err(unknown("qualification gate original"));
+    }
+    let run_id = gate_record.request.run.as_str();
+    let gate_key = gate_record.request.key.clone();
+    let run = ledger
+        .current(run_id)
+        .ok_or_else(|| unknown("qualification workflow run"))?;
+    let admission = qualification_admission(&ledger, run_id)?;
+    Ok(LocatedQualification {
+        read_request: Request {
+            run: run.id.clone(),
+            key: gate_key,
+            revision: run.revision,
+            gate: None,
+            command: Command::Read,
+        },
+        admission_request: admission.request.clone(),
+    })
+}
+
+fn qualification_admission<'a>(ledger: &'a Ledger, run_id: &str) -> Result<&'a Record> {
+    let mut admissions = ledger
+        .records
+        .iter()
+        .filter(|record| record.row == "M71-admission" && record.request.run == run_id);
+    let admission = admissions
+        .next()
+        .ok_or_else(|| unknown("qualification M71 admission"))?;
+    if admissions.next().is_some() {
+        return Err(unknown("ambiguous qualification M71 admission"));
+    }
+    let event = admission
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification M71 admission"))?;
+    if event.payload["event_kind"] != "E284"
+        || !matches!(admission.request.command, Command::Create)
+    {
+        return Err(unknown("qualification M71 admission"));
+    }
+    Ok(admission)
+}
+
+fn qualification_record<'a>(ledger: &'a Ledger, proof: &Proof) -> Result<&'a Record> {
+    if proof.authority != "ix-flow" || proof.reference.trim().is_empty() {
+        return Err(unknown("qualification original identity"));
+    }
+    let mut records = ledger.records.iter().filter(|record| {
+        record.event.as_ref().is_some_and(|event| {
+            event.id == proof.reference
+                && event.payload["event_id"]["kind"] == "event"
+                && event.payload["event_id"]["issuer"] == proof.authority
+                && event.payload["event_id"]["issued_id"] == proof.reference
+        })
+    });
+    let record = records
+        .next()
+        .ok_or_else(|| unknown("qualification original"))?;
+    if records.next().is_some() {
+        return Err(unknown("ambiguous qualification original"));
+    }
+    Ok(record)
+}
+
+fn qualification_readback_from_ledger(
+    ledger: &Ledger,
+    requested: &QualificationReadRequest,
+    read: &Request,
+    cut: &Cut,
+) -> Result<QualificationReadback> {
+    let gate_record = qualification_record(ledger, &requested.gate)?;
+    if gate_record.request.run != read.run
+        || gate_record.request.key != read.key
+        || !gate_record.row.starts_with("M72-")
+    {
+        return Err(unknown("qualification gate read binding"));
+    }
+    let admission = qualification_admission(ledger, &read.run)?;
+    if admission.invocation != cut.invocation
+        || admission.definition_hash != cut.definition_hash
+        || admission.issuer != cut.issuer
+        || admission.request.run != read.run
+    {
+        return Err(unknown("qualification admission binding"));
+    }
+    let admission_event = admission
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification M71 admission"))?;
+    let admission_receipt = qualification_receipt(admission, admission_event)?;
+
+    let mut identities = BTreeSet::new();
+    let mut receipts = Vec::with_capacity(requested.receipts.len());
+    for proof in &requested.receipts {
+        if !identities.insert(proof.reference.as_str()) {
+            return Err(unknown("duplicate qualification receipt"));
+        }
+        let record = qualification_record(ledger, proof)?;
+        if record.request.run != read.run
+            || record.definition_hash != admission.definition_hash
+            || record.invocation != admission.invocation
+        {
+            return Err(unknown("qualification receipt run binding"));
+        }
+        let event = record
+            .event
+            .as_ref()
+            .ok_or_else(|| unknown("qualification receipt event"))?;
+        receipts.push(qualification_receipt(record, event)?);
+    }
+    if !identities.contains(requested.gate.reference.as_str()) {
+        return Err(unknown("qualification gate receipt missing"));
+    }
+
+    let mut no_phase_ids = BTreeSet::new();
+    let mut no_phase_commits = Vec::with_capacity(requested.no_phase_commit_for.len());
+    for deferred in &requested.no_phase_commit_for {
+        if !no_phase_ids.insert(deferred.reference.as_str())
+            || !identities.contains(deferred.reference.as_str())
+        {
+            return Err(unknown("qualification deferred proof missing"));
+        }
+        let record = qualification_record(ledger, deferred)?;
+        let event = record
+            .event
+            .as_ref()
+            .ok_or_else(|| unknown("qualification deferred original"))?;
+        if record.request.run != read.run || event.payload["event_kind"] != "E286" {
+            return Err(unknown("qualification deferred original"));
+        }
+        let run = record
+            .run
+            .as_ref()
+            .ok_or_else(|| unknown("qualification deferred run"))?;
+        let gate = run.gate()?;
+        if gate.deferred.as_deref() != Some(event.id.as_str()) {
+            return Err(unknown("qualification deferred binding"));
+        }
+        let gate_identity = QualificationGateIdentity {
+            id: format!("{}/{}", run.id, gate.compare.generation),
+            generation: gate.compare.generation,
+        };
+        let phase_commit = ledger.records.iter().any(|candidate| {
+            candidate.request.run == read.run
+                && candidate
+                    .event
+                    .as_ref()
+                    .is_some_and(|candidate_event| candidate_event.payload["event_kind"] == "E285")
+                && candidate
+                    .run
+                    .as_ref()
+                    .and_then(|candidate_run| candidate_run.committed.as_ref())
+                    .is_some_and(|(reservation, _)| {
+                        reservation.generation == gate.original.generation
+                            && reservation.e505 == gate.original.e505
+                    })
+        });
+        if phase_commit {
+            return Err(unknown("qualification deferred phase commit exists"));
+        }
+        no_phase_commits.push(QualificationNoPhaseCommit {
+            deferred: deferred.clone(),
+            run: run.id.clone(),
+            gate: gate_identity,
+            ledger_head: ledger.head.clone(),
+        });
+    }
+    let deferred_receipts = receipts
+        .iter()
+        .filter(|receipt| receipt.event_kind == "E286")
+        .map(|receipt| receipt.event.reference.clone())
+        .collect::<BTreeSet<_>>();
+    let requested_deferred = requested
+        .no_phase_commit_for
+        .iter()
+        .map(|proof| proof.reference.clone())
+        .collect::<BTreeSet<_>>();
+    if deferred_receipts != requested_deferred {
+        return Err(unknown("qualification deferred proof required"));
+    }
+
+    Ok(QualificationReadback {
+        admission: admission_receipt,
+        receipts,
+        no_phase_commits,
+    })
+}
+
+fn qualification_receipt(record: &Record, event: &Event) -> Result<QualificationReceipt> {
+    let run = record
+        .run
+        .as_ref()
+        .ok_or_else(|| unknown("qualification source run"))?;
+    let wire = &event.payload;
+    let event_kind = wire["event_kind"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification event kind"))?;
+    let issuer = wire["event_id"]["issuer"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification event issuer"))?;
+    let event_id = wire["event_id"]["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification event identity"))?;
+    let schema_version = wire["schema_version"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification event version"))?;
+    let producer = wire["producer"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification event producer"))?;
+    let producer_identity = Principal {
+        issuer: wire["producer_identity"]["issuer"]
+            .as_str()
+            .ok_or_else(|| unknown("qualification producer issuer"))?
+            .to_owned(),
+        id: wire["producer_identity"]["issued_id"]
+            .as_str()
+            .ok_or_else(|| unknown("qualification producer identity"))?
+            .to_owned(),
+    };
+    let subject_kind = wire["subject_kind"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification subject kind"))?;
+    let subject_id = wire["subject_id"]["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification subject identity"))?;
+    let subject_revision = wire["subject_revision"]["value"]
+        .as_u64()
+        .ok_or_else(|| unknown("qualification subject revision"))?;
+    let model_revision = wire["model_revision"]["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification model revision"))?;
+    let correlation_id = wire["correlation_id"]
+        .as_str()
+        .ok_or_else(|| unknown("qualification correlation"))?;
+    if issuer != "ix-flow"
+        || event_id != event.id
+        || schema_version != "1"
+        || event.id.is_empty()
+        || event.hash.is_empty()
+        || model_revision != selection::MODEL
+        || record.definition_hash != run.definition
+        || record.invocation != run.invocation
+        || correlation_id != run.invocation
+        || wire["model_revision"]["kind"] != "model_revision"
+        || wire["model_revision"]["issuer"] != "ix-flow"
+        || wire["subject_id"]["kind"] != subject_kind
+        || wire["subject_id"]["issuer"] != "ix-flow"
+        || !producer_identity.valid()
+    {
+        return Err(unknown("qualification event binding"));
+    }
+    let (decision, gate) = match event_kind {
+        "E284" => {
+            if record.row != "M71-admission"
+                || event.kind != "workflow.created"
+                || !matches!(record.request.command, Command::Create)
+                || subject_kind != "workflow_run"
+                || subject_id != run.id
+            {
+                return Err(unknown("qualification admission original"));
+            }
+            (QualificationDecision::Admission, None)
+        }
+        "E285" => {
+            if !record.row.starts_with("M71-")
+                || event.kind != "phase.advanced"
+                || subject_kind != "workflow_run"
+                || subject_id != run.id
+                || run.committed.as_ref().is_none_or(|(_, id)| id != &event.id)
+            {
+                return Err(unknown("qualification phase original"));
+            }
+            (QualificationDecision::PhaseCommitted, None)
+        }
+        "E504" => {
+            if !record.row.starts_with("M71-")
+                || event.kind != "workflow.cancelled"
+                || subject_kind != "workflow_run"
+                || subject_id != run.id
+                || run.cancellation.as_deref() != Some(event.id.as_str())
+            {
+                return Err(unknown("qualification cancellation original"));
+            }
+            (QualificationDecision::Cancelled, None)
+        }
+        "E286" | "E287" | "E288" | "E507" => {
+            let expected_kind = match event_kind {
+                "E286" => "gate.deferred",
+                "E287" => "gate.acknowledged",
+                "E288" => "gate.auto_acked",
+                "E507" => "gate.expired",
+                _ => return Err(unknown("unsupported qualification event version")),
+            };
+            if !record.row.starts_with("M72-")
+                || event.kind != expected_kind
+                || subject_kind != "workflow_gate"
+            {
+                return Err(unknown("qualification gate original"));
+            }
+            let gate = run.gate()?;
+            let expected_id = format!("{}/{}", run.id, gate.compare.generation);
+            if subject_id != expected_id {
+                return Err(unknown("qualification gate generation"));
+            }
+            let decision = match event_kind {
+                "E286" if gate.deferred.as_deref() == Some(event.id.as_str()) => {
+                    QualificationDecision::Deferred
+                }
+                "E287"
+                    if gate.outcome.as_deref() == Some(event.id.as_str())
+                        && wire["payload"]["response"]["decision"] == "approved"
+                        && gate.state == GateState::Acknowledged =>
+                {
+                    QualificationDecision::HumanAcknowledged
+                }
+                "E287"
+                    if gate.outcome.as_deref() == Some(event.id.as_str())
+                        && wire["payload"]["response"]["decision"] == "refused"
+                        && gate.state == GateState::Refused =>
+                {
+                    QualificationDecision::HumanRefused
+                }
+                "E288"
+                    if gate.outcome.as_deref() == Some(event.id.as_str())
+                        && gate.state == GateState::AutoAcknowledged =>
+                {
+                    QualificationDecision::AutomaticAcknowledgement
+                }
+                "E507"
+                    if gate.outcome.as_deref() == Some(event.id.as_str())
+                        && gate.state == GateState::Expired =>
+                {
+                    QualificationDecision::Expired
+                }
+                _ => return Err(unknown("qualification gate decision")),
+            };
+            (
+                decision,
+                Some(QualificationGateIdentity {
+                    id: expected_id,
+                    generation: gate.compare.generation,
+                }),
+            )
+        }
+        _ => return Err(unknown("unsupported qualification event version")),
+    };
+    Ok(QualificationReceipt {
+        event: Proof {
+            authority: issuer.to_owned(),
+            reference: event.id.clone(),
+        },
+        kind: event.kind.clone(),
+        event_kind: event_kind.to_owned(),
+        schema_version: schema_version.to_owned(),
+        issuer: issuer.to_owned(),
+        hash: event.hash.clone(),
+        producer: producer.to_owned(),
+        producer_identity,
+        subject_kind: subject_kind.to_owned(),
+        subject_id: subject_id.to_owned(),
+        subject_revision,
+        run: run.id.clone(),
+        definition_hash: record.definition_hash.clone(),
+        model_revision: model_revision.to_owned(),
+        invocation: record.invocation.clone(),
+        correlation_id: correlation_id.to_owned(),
+        gate,
+        decision,
+    })
 }
 
 struct LocatedDecision {
@@ -999,7 +1428,9 @@ pub(super) fn transact(
     definition: Option<&Pinned>,
     sync: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<Reply> {
-    transact_inner(store, authority, q, definition, sync, None, None)
+    transact_inner(
+        store, authority, q, definition, sync, None, None, None, None,
+    )
 }
 
 fn transact_inner(
@@ -1010,10 +1441,18 @@ fn transact_inner(
     sync: &dyn Fn(&Path) -> io::Result<()>,
     expected_decision: Option<&Proof>,
     mut observe: Option<&mut dyn FnMut(&Cut, &Reply, &Proof)>,
+    expected_qualification: Option<&QualificationReadRequest>,
+    mut observe_qualification: Option<&mut dyn FnMut(&Cut, &Reply, &QualificationReadback)>,
 ) -> Result<Reply> {
     store::check_id(&q.run)?;
     if expected_decision.is_some() && q.command != Command::Read {
         return Err(unknown("assurance read command"));
+    }
+    if expected_qualification.is_some() && q.command != Command::Read {
+        return Err(unknown("qualification read command"));
+    }
+    if expected_decision.is_some() && expected_qualification.is_some() {
+        return Err(unknown("ambiguous workflow readback"));
     }
     let fence = authority.acquire(&q.run, &q.key)?;
     let c = fence.cut();
@@ -1072,6 +1511,22 @@ fn transact_inner(
     {
         return Err(unknown("assurance observation scope"));
     }
+    if expected_qualification.is_some()
+        && (!matches!(c.consumer.as_ref(), Some(Consumer::Qualification)) || c.read_token)
+    {
+        return Err(unknown("qualification observation scope"));
+    }
+    if expected_qualification.is_some() && current.is_none_or(|run| run.revision != q.revision) {
+        let current_revision = current.map(|run| run.revision);
+        return Err(CoreError::new(
+            ErrorCode::StateVersionMismatch,
+            "qualification read revision changed",
+            json!({"requested_revision":q.revision,"current_revision":current_revision}),
+        ));
+    }
+    let qualification = expected_qualification
+        .map(|request| qualification_readback_from_ledger(&ledger, request, q, c))
+        .transpose()?;
     if operation(&q.command).is_some()
         && c.permitted != Some(true)
         && ledger.original(q, c).is_some()
@@ -1091,7 +1546,7 @@ fn transact_inner(
     // locate its run, but is a read of the current projection, not a replay of
     // the M72 decision operation stored under that key. Its exact gate event
     // was independently requalified above while the owner fence is held.
-    let replayed = if expected_decision.is_some() {
+    let replayed = if expected_decision.is_some() || expected_qualification.is_some() {
         None
     } else {
         ledger.original(q, c)
@@ -1138,6 +1593,11 @@ fn transact_inner(
                 .as_ref()
                 .ok_or_else(|| unknown("workflow decision original"))?;
             visit(c, &replay, decision);
+        }
+        if let (Some(visit), Some(qualification)) =
+            (observe_qualification.as_deref_mut(), qualification.as_ref())
+        {
+            visit(c, &replay, qualification);
         }
         return Ok(replay);
     }
@@ -1275,8 +1735,7 @@ fn transact_inner(
                     .ok_or_else(|| unknown("original E285 run"))?;
                 if original.event.as_ref().is_none_or(|event| {
                     event.payload["event_kind"] != "E285"
-                        || event.payload["payload"]["revision"]["value"]
-                            != original_run.revision
+                        || event.payload["payload"]["revision"]["value"] != original_run.revision
                 }) || original_run.committed.as_ref() != movement.run.committed.as_ref()
                 {
                     return Err(unknown("original E285 receipt"));
@@ -1319,6 +1778,11 @@ fn transact_inner(
                         .ok_or_else(|| unknown("workflow decision original"))?;
                     visit(c, &projected, decision);
                 }
+                if let (Some(visit), Some(qualification)) =
+                    (observe_qualification.as_deref_mut(), qualification.as_ref())
+                {
+                    visit(c, &projected, qualification);
+                }
                 return Ok(projected);
             }
             record.input = input::qualify(&ctx, current, &movement)?;
@@ -1353,6 +1817,11 @@ fn transact_inner(
             .as_ref()
             .ok_or_else(|| unknown("workflow decision original"))?;
         visit(c, &reply, decision);
+    }
+    if let (Some(visit), Some(qualification)) =
+        (observe_qualification.as_deref_mut(), qualification.as_ref())
+    {
+        visit(c, &reply, qualification);
     }
     Ok(reply)
 }

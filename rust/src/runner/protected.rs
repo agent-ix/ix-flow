@@ -45,6 +45,31 @@ impl Runner {
         workflow::assurance_readback(store, authority, gate_proof, query, visit)
     }
 
+    /// Visit exact Flow originals for M76 qualification while keeping the
+    /// owner fence held through M76's read-only observation.
+    #[implements("FR-026-AC-8")]
+    pub fn with_qualification_readback<Q, T>(
+        &self,
+        request: &workflow::QualificationReadRequest,
+        query: &Q,
+        visit: impl FnOnce(
+            &workflow::QualificationReadCut,
+            &workflow::Reply,
+            &Q,
+            &workflow::QualificationReadback,
+        ) -> T,
+    ) -> Result<T> {
+        let authority = self
+            .authority
+            .as_deref()
+            .ok_or_else(|| workflow::unknown("owner fence"))?;
+        let store = self
+            .protected_store
+            .as_ref()
+            .ok_or_else(|| workflow::unknown("protected store"))?;
+        workflow::qualification_readback(store, authority, request, query, visit)
+    }
+
     /// Submit an explicit internal, control or gate request. No operation
     /// falls back to a local write when owner evidence is unavailable.
     #[implements("FR-026-AC-8")]

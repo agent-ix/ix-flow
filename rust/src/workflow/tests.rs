@@ -1062,8 +1062,9 @@ fn recovery_projects_the_original_nonterminal_commit_after_later_run_changes() {
         },
         "participant",
     );
-    assert!(edited.instance.0["stateVersion"].as_u64().unwrap()
-        > committed_revision.as_u64().unwrap());
+    assert!(
+        edited.instance.0["stateVersion"].as_u64().unwrap() > committed_revision.as_u64().unwrap()
+    );
 
     let recovered = s.step(Command::Recover, "run_owner");
     assert_eq!(recovered.instance.0["binding"], "M71-B33");
@@ -1734,6 +1735,370 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         .unwrap();
     assert_eq!(observed, s.revision);
     assert_eq!(std::fs::read(ledger_path).unwrap(), before);
+}
+
+fn qualified_proof(id: &str) -> Proof {
+    Proof {
+        authority: "ix-flow".into(),
+        reference: id.into(),
+    }
+}
+
+fn qualification_runner(
+    s: &mut Scenario,
+    key: &str,
+    consumer: Option<Consumer>,
+) -> crate::runner::Runner {
+    let mut read = s.offer(Command::Read, "qualification_reader");
+    read.original.key = key.into();
+    read.original.gate = None;
+    read.consumer = consumer;
+    read.read_token = false;
+    read.presentation = None;
+    s.lab.register(read, BEFORE);
+    crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()))
+}
+
+struct MutateBeforeAcquire {
+    lab: Lab,
+    root: std::path::PathBuf,
+    pending: Mutex<Option<Cut>>,
+}
+
+impl Authority for MutateBeforeAcquire {
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+        if let Some(cut) = self.pending.lock().unwrap().take() {
+            let request = cut.original.clone();
+            self.lab.register(cut, BEFORE);
+            execute(&Store::new(self.root.clone()), &self.lab, &request, None)?;
+        }
+        self.lab.acquire(run, key)
+    }
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_refuses_when_run_revision_changes_before_fence() {
+    let mut s = Scenario::new();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let automatic = s.step(Command::Decide, "gate_owner");
+    assert_eq!(automatic.events[0].payload["event_kind"], "E288");
+    let gate_key = format!("request/{}", s.sequence);
+    s.step(Command::Recover, "run_owner");
+    let commit = s.offer(Command::Commit, "run_owner");
+    let mut read = s.offer(Command::Read, "qualification_reader");
+    read.original.key = gate_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Qualification);
+    read.read_token = false;
+    read.presentation = None;
+    s.lab.register(read, BEFORE);
+    let requested = QualificationReadRequest {
+        gate: qualified_proof(&automatic.events[0].id),
+        receipts: vec![
+            qualified_proof(&s.records["E284"]),
+            qualified_proof(&automatic.events[0].id),
+        ],
+        no_phase_commit_for: Vec::new(),
+    };
+    let authority = MutateBeforeAcquire {
+        lab: s.lab.clone(),
+        root: s.dir.path().to_owned(),
+        pending: Mutex::new(Some(commit)),
+    };
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(authority));
+    let mut visited = false;
+    let failure = runner
+        .with_qualification_readback(&requested, &(), |_, _, _, _| visited = true)
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::StateVersionMismatch);
+    assert!(!visited);
+    assert_eq!(s.records["E288"], automatic.events[0].id);
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_projects_exact_token_free_originals_under_fence() {
+    let mut s = Scenario::new();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let automatic = s.step(Command::Decide, "gate_owner");
+    assert_eq!(automatic.events[0].payload["event_kind"], "E288");
+    let gate_key = format!("request/{}", s.sequence);
+    let phase = {
+        s.step(Command::Recover, "run_owner");
+        s.step(Command::Commit, "run_owner")
+    };
+    assert_eq!(phase.events[0].payload["event_kind"], "E285");
+
+    let request = QualificationReadRequest {
+        gate: qualified_proof(&automatic.events[0].id),
+        receipts: vec![
+            qualified_proof(&s.records["E284"]),
+            qualified_proof(&automatic.events[0].id),
+            qualified_proof(&phase.events[0].id),
+        ],
+        no_phase_commit_for: Vec::new(),
+    };
+    let query = ("m76-run/1", s.pin.content_hash.clone());
+    let runner = qualification_runner(&mut s, &gate_key, Some(Consumer::Qualification));
+    let ledger_path = s.dir.path().join("governed.json");
+    let before = std::fs::read(&ledger_path).unwrap();
+    let observed = runner
+        .with_qualification_readback(&request, &query, |cut, reply, query, readback| {
+            assert!(s.lab.0.try_lock().is_err());
+            assert!(matches!(cut.consumer, Consumer::Qualification));
+            assert!(cut.read);
+            assert!(!cut.read_token);
+            assert_eq!(cut.original.run, "demo");
+            assert_eq!(cut.admission_request.run, "demo");
+            assert_eq!(cut.admission_request.key, "request/1");
+            assert!(matches!(cut.admission_request.command, Command::Create));
+            assert_eq!(cut.definition_hash, s.pin.content_hash);
+            assert_eq!(cut.invocation, "Board/intent");
+            assert_eq!(reply.instance.0["id"], "demo");
+            assert!(reply.events.is_empty());
+            assert_eq!(query, &("m76-run/1", s.pin.content_hash.clone()));
+            assert_eq!(readback.admission.event_kind, "E284");
+            assert_eq!(readback.admission.schema_version, "1");
+            assert_eq!(readback.receipts[0].event_kind, "E284");
+            assert_eq!(
+                readback.receipts[1].decision,
+                QualificationDecision::AutomaticAcknowledgement
+            );
+            assert_eq!(readback.receipts[1].gate.as_ref().unwrap().generation, 1);
+            assert_eq!(
+                readback.receipts[2].decision,
+                QualificationDecision::PhaseCommitted
+            );
+            assert!(readback.no_phase_commits.is_empty());
+            (readback.admission.clone(), readback.receipts.clone())
+        })
+        .unwrap();
+    let replayed = runner
+        .with_qualification_readback(&request, &query, |_, _, _, readback| {
+            (readback.admission.clone(), readback.receipts.clone())
+        })
+        .unwrap();
+    assert_eq!(observed, replayed);
+    assert_eq!(before, std::fs::read(&ledger_path).unwrap());
+
+    let mut wrong_consumer = s.offer(Command::Read, "qualification_reader");
+    wrong_consumer.original.key = gate_key.clone();
+    wrong_consumer.original.gate = None;
+    wrong_consumer.consumer = Some(Consumer::Assurance);
+    wrong_consumer.read_token = false;
+    s.lab.register(wrong_consumer, BEFORE);
+    let mut visited = false;
+    assert!(runner
+        .with_qualification_readback(&request, &query, |_, _, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+
+    let mut token_read = s.offer(Command::Read, "qualification_reader");
+    token_read.original.key = gate_key;
+    token_read.original.gate = None;
+    token_read.consumer = Some(Consumer::Qualification);
+    token_read.read_token = true;
+    s.lab.register(token_read, BEFORE);
+    assert!(runner
+        .with_qualification_readback(&request, &query, |_, _, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+
+    let bad = QualificationReadRequest {
+        gate: qualified_proof("evt_missing"),
+        receipts: vec![qualified_proof("evt_missing")],
+        no_phase_commit_for: Vec::new(),
+    };
+    assert!(runner
+        .with_qualification_readback(&bad, &query, |_, _, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+    assert_eq!(before, std::fs::read(&ledger_path).unwrap());
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_proves_deferred_absence_and_refuses_after_phase_commit() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let deferred_id = s.records["E286"].clone();
+    let gate_key = format!("request/{}", s.sequence);
+    let request = QualificationReadRequest {
+        gate: qualified_proof(&deferred_id),
+        receipts: vec![
+            qualified_proof(&s.records["E284"]),
+            qualified_proof(&deferred_id),
+        ],
+        no_phase_commit_for: vec![qualified_proof(&deferred_id)],
+    };
+    let query = "m76-deferred/1";
+    let runner = qualification_runner(&mut s, &gate_key, Some(Consumer::Qualification));
+    let ledger_path = s.dir.path().join("governed.json");
+    let before = std::fs::read(&ledger_path).unwrap();
+    let observed = runner
+        .with_qualification_readback(&request, &query, |_, reply, _, readback| {
+            assert_eq!(reply.instance.0["id"], "demo");
+            assert_eq!(
+                readback.receipts[1].decision,
+                QualificationDecision::Deferred
+            );
+            assert_eq!(readback.no_phase_commits.len(), 1);
+            assert_eq!(readback.no_phase_commits[0].deferred.reference, deferred_id);
+            assert_eq!(readback.no_phase_commits[0].gate.generation, 1);
+            format!("{reply:?}{readback:?}")
+        })
+        .unwrap();
+    assert!(!observed.contains(&token));
+    assert_eq!(before, std::fs::read(&ledger_path).unwrap());
+
+    let missing_negative = QualificationReadRequest {
+        gate: request.gate.clone(),
+        receipts: request.receipts.clone(),
+        no_phase_commit_for: Vec::new(),
+    };
+    let mut visited = false;
+    assert!(runner
+        .with_qualification_readback(&missing_negative, &query, |_, _, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+    assert_eq!(before, std::fs::read(&ledger_path).unwrap());
+
+    let acknowledged = s.step(Command::Approve { token }, "permitted_human");
+    assert_eq!(acknowledged.events[0].payload["event_kind"], "E287");
+    s.step(Command::Recover, "run_owner");
+    let phase = s.step(Command::Commit, "run_owner");
+    assert_eq!(phase.events[0].payload["event_kind"], "E285");
+    let phase_request = QualificationReadRequest {
+        gate: qualified_proof(&deferred_id),
+        receipts: vec![
+            qualified_proof(&s.records["E284"]),
+            qualified_proof(&deferred_id),
+            qualified_proof(&acknowledged.events[0].id),
+            qualified_proof(&phase.events[0].id),
+        ],
+        no_phase_commit_for: vec![qualified_proof(&deferred_id)],
+    };
+    let mut read = s.offer(Command::Read, "qualification_reader");
+    read.original.key = gate_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Qualification);
+    read.read_token = false;
+    s.lab.register(read, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()));
+    let mut visited = false;
+    assert!(runner
+        .with_qualification_readback(&phase_request, &query, |_, _, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_projects_refusal_expiry_and_cancellation_originals() {
+    let mut refused = Scenario::new();
+    let token = refused.defer();
+    let deferred_id = refused.records["E286"].clone();
+    let refusal = refused.step(
+        Command::Refuse {
+            token,
+            reason: "qualification refusal".into(),
+        },
+        "permitted_human",
+    );
+    assert_eq!(refusal.events[0].payload["event_kind"], "E287");
+    let refusal_key = format!("request/{}", refused.sequence);
+    let refusal_request = QualificationReadRequest {
+        gate: qualified_proof(&refusal.events[0].id),
+        receipts: vec![
+            qualified_proof(&refused.records["E284"]),
+            qualified_proof(&deferred_id),
+            qualified_proof(&refusal.events[0].id),
+        ],
+        no_phase_commit_for: vec![qualified_proof(&deferred_id)],
+    };
+    let refusal_runner =
+        qualification_runner(&mut refused, &refusal_key, Some(Consumer::Qualification));
+    let refusal_result = refusal_runner
+        .with_qualification_readback(&refusal_request, &(), |_, _, _, readback| {
+            readback.receipts[2].decision.clone()
+        })
+        .unwrap();
+    assert_eq!(refusal_result, QualificationDecision::HumanRefused);
+
+    let mut expired = Scenario::new();
+    expired.defer();
+    let deferred_id = expired.records["E286"].clone();
+    expired.step(Command::Arm, "deadline_owner");
+    let expiry = expired.step(Command::Due, "deadline_owner");
+    assert_eq!(expiry.events[0].payload["event_kind"], "E507");
+    let expiry_key = format!("request/{}", expired.sequence);
+    let expiry_request = QualificationReadRequest {
+        gate: qualified_proof(&expiry.events[0].id),
+        receipts: vec![
+            qualified_proof(&expired.records["E284"]),
+            qualified_proof(&deferred_id),
+            qualified_proof(&expiry.events[0].id),
+        ],
+        no_phase_commit_for: vec![qualified_proof(&deferred_id)],
+    };
+    let expiry_runner =
+        qualification_runner(&mut expired, &expiry_key, Some(Consumer::Qualification));
+    let expiry_result = expiry_runner
+        .with_qualification_readback(&expiry_request, &(), |_, _, _, readback| {
+            readback.receipts[2].decision.clone()
+        })
+        .unwrap();
+    assert_eq!(expiry_result, QualificationDecision::Expired);
+
+    let mut cancelled = Scenario::new();
+    cancelled.defer();
+    let deferred_id = cancelled.records["E286"].clone();
+    let deferred_key = format!("request/{}", cancelled.sequence);
+    cancelled.step(Command::Observe, "gate_reader");
+    let cancel = cancelled.step(
+        Command::Cancel {
+            reason: "qualification supersession".into(),
+        },
+        "invoking_controller",
+    );
+    assert_eq!(cancel.events[0].payload["event_kind"], "E504");
+    let cancel_request = QualificationReadRequest {
+        gate: qualified_proof(&deferred_id),
+        receipts: vec![
+            qualified_proof(&cancelled.records["E284"]),
+            qualified_proof(&deferred_id),
+            qualified_proof(&cancel.events[0].id),
+        ],
+        no_phase_commit_for: vec![qualified_proof(&deferred_id)],
+    };
+    let cancel_runner =
+        qualification_runner(&mut cancelled, &deferred_key, Some(Consumer::Qualification));
+    let cancel_result = cancel_runner
+        .with_qualification_readback(&cancel_request, &(), |_, _, _, readback| {
+            readback.receipts[2].decision.clone()
+        })
+        .unwrap();
+    assert_eq!(cancel_result, QualificationDecision::Cancelled);
 }
 
 #[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
