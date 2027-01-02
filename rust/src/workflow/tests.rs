@@ -1035,6 +1035,66 @@ fn original_outcomes_survive_held_and_unobserved_deferrals() {
     }
 }
 
+#[trace("FR-026-AC-2", "FR-026-AC-6")]
+#[test]
+fn recovery_projects_the_original_nonterminal_commit_after_later_run_changes() {
+    let mut s = Scenario::new();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    s.step(Command::Decide, "gate_owner");
+    s.step(Command::Recover, "run_owner");
+    let committed = s.step(Command::Commit, "run_owner");
+    let committed_revision = committed.instance.0["stateVersion"].clone();
+    let committed_phase = committed.instance.0["phase"].clone();
+    assert_eq!(committed.instance.0["binding"], "M71-B15");
+
+    let edited = s.step(
+        Command::Add {
+            kind: "note".into(),
+            item: item("after-commit"),
+        },
+        "participant",
+    );
+    assert!(edited.instance.0["stateVersion"].as_u64().unwrap()
+        > committed_revision.as_u64().unwrap());
+
+    let recovered = s.step(Command::Recover, "run_owner");
+    assert_eq!(recovered.instance.0["binding"], "M71-B33");
+    assert_eq!(recovered.instance.0["stateVersion"], committed_revision);
+    assert_eq!(recovered.instance.0["phase"], committed_phase);
+    assert_eq!(
+        recovered.instance.0["records"]["phase"],
+        committed.instance.0["records"]["phase"]
+    );
+
+    let ledger: Value =
+        serde_json::from_slice(&std::fs::read(s.dir.path().join("governed.json")).unwrap())
+            .unwrap();
+    let current = ledger["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|record| record["run"].is_object())
+        .unwrap();
+    assert_eq!(
+        current["run"]["revision"],
+        edited.instance.0["stateVersion"]
+    );
+    assert_eq!(current["run"]["phase"], committed_phase);
+    assert_eq!(
+        current["run"]["items"]["note"]["after-commit"]["id"],
+        "after-commit"
+    );
+}
+
 #[trace("FR-026-AC-3", "FR-026-AC-5", "FR-026-AC-6", "FR-026-AC-7")]
 #[test]
 fn cancellation_fences_a_still_deferred_generation_and_refusals_replay() {
