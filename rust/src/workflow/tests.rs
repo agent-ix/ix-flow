@@ -1657,12 +1657,10 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         assert!(!owner.cut().read_token);
     }
     let query = ("plan", "scope", "required-method");
-    let observed = ledger::assurance_readback(
-        &s.store(),
-        &s.lab,
-        &original,
-        &query,
-        |cut, reply, exact, query| {
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()));
+    let observed = runner
+        .with_assurance_readback(&original, &query, |cut, reply, exact, query| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(cut.original, request);
@@ -1672,9 +1670,8 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
             assert_eq!(query, &("plan", "scope", "required-method"));
             assert!(!format!("{cut:?}{reply:?}").contains(&token_reference));
             reply.instance.0["stateVersion"].as_u64().unwrap()
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(observed, s.revision);
 }
 
