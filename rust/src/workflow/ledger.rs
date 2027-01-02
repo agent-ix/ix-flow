@@ -828,11 +828,12 @@ pub(crate) fn execute(
 
 /// Read the workflow decision named by an authenticated assurance source
 /// while keeping the owner fence held through the caller's observation.
-pub(crate) fn assurance_readback<T>(
+pub(crate) fn assurance_readback<Q, T>(
     store: &Store,
     authority: &dyn Authority,
     original: &Proof,
-    visit: impl FnOnce(&AssuranceReadCut, &Reply) -> T,
+    query: &Q,
+    visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q) -> T,
 ) -> Result<T> {
     let request = locate_decision(store, original, &synchronize)?;
     let mut result = None;
@@ -840,7 +841,7 @@ pub(crate) fn assurance_readback<T>(
     let mut observe = |cut: &Cut, reply: &Reply, _decision: &Proof| {
         if let Some(visit) = visit.take() {
             let safe_cut = AssuranceReadCut::from_owner(cut);
-            result = Some(visit(&safe_cut, reply));
+            result = Some(visit(&safe_cut, reply, query));
         }
     };
     transact_inner(

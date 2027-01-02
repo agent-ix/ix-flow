@@ -22,10 +22,11 @@ impl Runner {
     /// fence. Flow resolves the run and request key from its own protected
     /// ledger and invokes the callback before releasing the owner fence.
     #[implements("FR-026-AC-8")]
-    pub fn with_assurance_readback<T>(
+    pub fn with_assurance_readback<Q, T>(
         &self,
         original: &workflow::Proof,
-        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply) -> T,
+        query: &Q,
+        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply, &Q) -> T,
     ) -> Result<T> {
         let authority = self
             .authority
@@ -35,7 +36,7 @@ impl Runner {
             .protected_store
             .as_ref()
             .ok_or_else(|| workflow::unknown("protected store"))?;
-        workflow::assurance_readback(store, authority, original, visit)
+        workflow::assurance_readback(store, authority, original, query, visit)
     }
 
     /// Submit an explicit internal, control or gate request. No operation
