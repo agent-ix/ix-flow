@@ -18,6 +18,30 @@ impl Runner {
         self
     }
 
+    /// Visit an exact M72 workflow decision under the authenticated M70 read
+    /// fence. `original` must identify an ix-flow E287/E288 event. `query` is
+    /// the caller's typed in-process M70 request; it is never decoded from wire
+    /// data or used to choose the workflow run or authority. The callback
+    /// receives the current projection and verified event identity, without
+    /// the decision event payload, before the Flow owner fence is released.
+    #[implements("FR-026-AC-8")]
+    pub fn with_assurance_readback<Q, T>(
+        &self,
+        original: &workflow::Proof,
+        query: &Q,
+        visit: impl FnOnce(&workflow::Cut, &workflow::Reply, &workflow::Proof, &Q) -> T,
+    ) -> Result<T> {
+        let authority = self
+            .authority
+            .as_deref()
+            .ok_or_else(|| workflow::unknown("owner fence"))?;
+        let store = self
+            .protected_store
+            .as_ref()
+            .ok_or_else(|| workflow::unknown("protected store"))?;
+        workflow::assurance_readback(store, authority, original, query, visit)
+    }
+
     /// Submit an explicit internal, control or gate request. No operation
     /// falls back to a local write when owner evidence is unavailable.
     #[implements("FR-026-AC-8")]

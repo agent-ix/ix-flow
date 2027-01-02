@@ -14,7 +14,8 @@ mod receipt;
 mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
-pub(crate) use ledger::{check_local, execute};
+pub use ledger::Reply;
+pub(crate) use ledger::{assurance_readback, check_local, execute};
 pub(crate) use run::edge;
 
 /// The approved workflow binding. Only the definition reader constructs this.

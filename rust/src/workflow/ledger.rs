@@ -742,11 +742,16 @@ fn decide(ctx: &Context<'_>, r: Option<&Run>) -> Result<Move> {
     }
 }
 
+/// Native projection returned by a workflow operation.
 #[derive(Debug)]
-pub(crate) struct Reply {
+pub struct Reply {
+    /// Projected current run state.
     pub instance: Instance,
+    /// Newly committed event receipts visible to this reader.
     pub events: Vec<Event>,
+    /// Whether the selected operation ended at a declared gate deferral.
     pub deferred: bool,
+    /// Native recipe steps when the request selected a recipe read.
     pub steps: Vec<crate::definition::RecipeStep>,
 }
 #[implements("FR-026-AC-6", "FR-026-AC-7")]
@@ -821,6 +826,76 @@ pub(crate) fn execute(
     transact(store, authority, q, definition, &synchronize)
 }
 
+/// Read the workflow decision named by an authenticated assurance source
+/// while keeping the owner fence held through the caller's observation.
+pub(crate) fn assurance_readback<Q, T>(
+    store: &Store,
+    authority: &dyn Authority,
+    original: &Proof,
+    query: &Q,
+    visit: impl FnOnce(&Cut, &Reply, &Proof, &Q) -> T,
+) -> Result<T> {
+    let request = locate_decision(store, original, &synchronize)?;
+    let mut result = None;
+    let mut visit = Some(visit);
+    let mut observe = |cut: &Cut, reply: &Reply, decision: &Proof| {
+        if let Some(visit) = visit.take() {
+            result = Some(visit(cut, reply, decision, query));
+        }
+    };
+    transact_inner(
+        store,
+        authority,
+        &request,
+        None,
+        &synchronize,
+        Some(original),
+        Some(&mut observe),
+    )?;
+    result.ok_or_else(|| unknown("assurance readback callback"))
+}
+
+fn locate_decision(
+    store: &Store,
+    original: &Proof,
+    sync: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<Request> {
+    if original.authority != "ix-flow" || original.reference.trim().is_empty() {
+        return Err(unknown("workflow decision identity"));
+    }
+    let _lock = store.lock()?;
+    let ledger = Ledger::open(store.root(), sync)?;
+    let mut found = ledger.records.iter().filter_map(|record| {
+        let event = record.event.as_ref()?;
+        let wire = &event.payload;
+        let decision = matches!(wire["event_kind"].as_str(), Some("E287" | "E288"));
+        (record.row.starts_with("M72-")
+            && event.id == original.reference
+            && wire["event_id"]["kind"] == "event"
+            && wire["event_id"]["issuer"] == original.authority
+            && wire["event_id"]["issued_id"] == original.reference
+            && wire["subject_kind"] == "workflow_gate"
+            && decision)
+            .then_some(record)
+    });
+    let Some(record) = found.next() else {
+        return Err(unknown("workflow decision original"));
+    };
+    if found.next().is_some() {
+        return Err(unknown("ambiguous workflow decision original"));
+    }
+    let current = ledger
+        .current(&record.request.run)
+        .ok_or_else(|| unknown("workflow run"))?;
+    Ok(Request {
+        run: record.request.run.clone(),
+        key: record.request.key.clone(),
+        revision: current.revision,
+        gate: None,
+        command: Command::Read,
+    })
+}
+
 #[implements("FR-026-AC-6", "FR-026-AC-7")]
 pub(super) fn transact(
     store: &Store,
@@ -829,7 +904,22 @@ pub(super) fn transact(
     definition: Option<&Pinned>,
     sync: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<Reply> {
+    transact_inner(store, authority, q, definition, sync, None, None)
+}
+
+fn transact_inner(
+    store: &Store,
+    authority: &dyn Authority,
+    q: &Request,
+    definition: Option<&Pinned>,
+    sync: &dyn Fn(&Path) -> io::Result<()>,
+    expected_decision: Option<&Proof>,
+    mut observe: Option<&mut dyn FnMut(&Cut, &Reply, &Proof)>,
+) -> Result<Reply> {
     store::check_id(&q.run)?;
+    if expected_decision.is_some() && q.command != Command::Read {
+        return Err(unknown("assurance read command"));
+    }
     let fence = authority.acquire(&q.run, &q.key)?;
     let c = fence.cut();
     validate_scope(q, c, None)?;
@@ -845,8 +935,42 @@ pub(super) fn transact(
         return Err(unknown("store identity"));
     }
     let mut ledger = Ledger::open(root, sync)?;
+    let decision = expected_decision
+        .map(|original| {
+            if original.authority != "ix-flow" {
+                return Err(unknown("workflow decision identity"));
+            }
+            let mut found = ledger.records.iter().filter_map(|record| {
+                let event = record.event.as_ref()?;
+                let wire = &event.payload;
+                (record.request.run == q.run
+                    && record.request.key == q.key
+                    && record.row.starts_with("M72-")
+                    && event.id == original.reference
+                    && matches!(wire["event_kind"].as_str(), Some("E287" | "E288")))
+                .then_some(event)
+            });
+            let event = found
+                .next()
+                .ok_or_else(|| unknown("workflow decision original"))?;
+            if found.next().is_some()
+                || event.payload["event_id"]["kind"] != "event"
+                || event.payload["event_id"]["issuer"] != original.authority
+                || event.payload["event_id"]["issued_id"] != original.reference
+                || event.payload["subject_kind"] != "workflow_gate"
+            {
+                return Err(unknown("workflow decision original"));
+            }
+            Ok(original.clone())
+        })
+        .transpose()?;
     let current = ledger.current(&q.run);
     validate_scope(q, c, current)?;
+    if expected_decision.is_some()
+        && (!matches!(c.consumer.as_ref(), Some(Consumer::Assurance)) || c.read_token)
+    {
+        return Err(unknown("assurance observation scope"));
+    }
     if operation(&q.command).is_some()
         && c.permitted != Some(true)
         && ledger.original(q, c).is_some()
@@ -862,7 +986,16 @@ pub(super) fn transact(
             None,
         ));
     }
-    if let Some(original) = ledger.original(q, c) {
+    // The assurance observation uses the decision record's original key to
+    // locate its run, but is a read of the current projection, not a replay of
+    // the M72 decision operation stored under that key. Its exact gate event
+    // was independently requalified above while the owner fence is held.
+    let replayed = if expected_decision.is_some() {
+        None
+    } else {
+        ledger.original(q, c)
+    };
+    if let Some(original) = replayed {
         if original.request != *q
             || original.principal != c.principal
             || original.invocation != c.invocation
@@ -899,6 +1032,12 @@ pub(super) fn transact(
             Some((&original.original, &original.evidence)),
         )?;
         expose_account(&mut replay, original.accounted.as_ref());
+        if let Some(visit) = observe.as_deref_mut() {
+            let decision = decision
+                .as_ref()
+                .ok_or_else(|| unknown("workflow decision original"))?;
+            visit(c, &replay, decision);
+        }
         return Ok(replay);
     }
     if c.original != *q {
@@ -1073,6 +1212,12 @@ pub(super) fn transact(
                         .steps
                         .clone();
                 }
+                if let Some(visit) = observe.as_deref_mut() {
+                    let decision = decision
+                        .as_ref()
+                        .ok_or_else(|| unknown("workflow decision original"))?;
+                    visit(c, &projected, decision);
+                }
                 return Ok(projected);
             }
             record.input = input::qualify(&ctx, current, &movement)?;
@@ -1101,5 +1246,12 @@ pub(super) fn transact(
         Err(e) => return Err(e),
     };
     ledger.append(root, record, sync)?;
-    result
+    let reply = result?;
+    if let Some(visit) = observe.as_deref_mut() {
+        let decision = decision
+            .as_ref()
+            .ok_or_else(|| unknown("workflow decision original"))?;
+        visit(c, &reply, decision);
+    }
+    Ok(reply)
 }

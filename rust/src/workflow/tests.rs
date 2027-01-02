@@ -1623,6 +1623,56 @@ fn neighboring_machines_only_read_bound_receipts() {
     }
 }
 
+#[trace("FR-026-AC-6", "FR-026-AC-7", "SWM-2134")]
+#[test]
+fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let decision_key = format!("request/{}", s.sequence + 1);
+    let decision = s.step(Command::Approve { token }, "permitted_human");
+    assert_eq!(decision.events[0].payload["event_kind"], "E287");
+    let original = Proof {
+        authority: "ix-flow".into(),
+        reference: decision.events[0].id.clone(),
+    };
+    let mut read = s.offer(Command::Read, "observer");
+    read.original.key = decision_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Assurance);
+    read.read_token = false;
+    let request = read.original.clone();
+    s.lab.register(read, BEFORE);
+    {
+        let owner = s.lab.acquire(&request.run, &request.key).unwrap();
+        assert!(matches!(owner.cut().consumer, Some(Consumer::Assurance)));
+        assert!(!owner.cut().read_token);
+    }
+    let query = ("plan", "scope", "required-method");
+    let observed = ledger::assurance_readback(
+        &s.store(),
+        &s.lab,
+        &original,
+        &query,
+        |cut, reply, exact, query| {
+            assert!(matches!(cut.consumer, Some(Consumer::Assurance)));
+            assert!(!cut.read_token);
+            assert_eq!(cut.original, request);
+            assert_eq!(exact.authority, original.authority);
+            assert_eq!(exact.reference, original.reference);
+            assert_eq!(reply.instance.0["id"], "demo");
+            assert_eq!(query, &("plan", "scope", "required-method"));
+            assert!(!reply
+                .instance
+                .0
+                .to_string()
+                .contains(&decision.events[0].payload["payload"]["token"].to_string()));
+            reply.instance.0["stateVersion"].as_u64().unwrap()
+        },
+    )
+    .unwrap();
+    assert_eq!(observed, s.revision);
+}
+
 #[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
 #[test]
 fn recipe_steps_have_independent_keys_and_stop_at_the_original_reservation() {
