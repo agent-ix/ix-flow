@@ -14,7 +14,8 @@ mod receipt;
 mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
-pub(crate) use ledger::{check_local, execute};
+pub use ledger::Reply;
+pub(crate) use ledger::{assurance_readback, check_local, execute};
 pub(crate) use run::edge;
 
 /// The approved workflow binding. Only the definition reader constructs this.
@@ -433,6 +434,86 @@ impl Cut {
         Principal {
             issuer: self.issuer.clone(),
             id: self.principal.clone(),
+        }
+    }
+}
+
+/// Token-free projection of an authenticated assurance-scoped owner read.
+///
+/// This type intentionally omits `Cut::presentation` and other fields that
+/// are irrelevant to a M70 readback and may carry acknowledgement material.
+#[derive(Debug, Clone)]
+pub struct AssuranceReadCut {
+    /// Authenticated read request for the resolved run and key.
+    pub original: Request,
+    /// Persisted M71 admission request that created the resolved run.
+    pub admission_request: Request,
+    /// Owner-authenticated grant for this read.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this read.
+    pub cause: Proof,
+    /// Bound Board invocation.
+    pub invocation: String,
+    /// Exact approved workflow definition.
+    pub definition_hash: String,
+    /// Authenticated principal.
+    pub principal: String,
+    /// Authenticated actor type.
+    pub actor: crate::event::ActorKind,
+    /// Applicable workflow role.
+    pub role: String,
+    /// Issuer of this owner read.
+    pub issuer: String,
+    /// Original assignment, when the workflow is assignment-backed.
+    pub assignment: Option<Assignment>,
+    /// Independently checked current assignment.
+    pub current_assignment: Option<Assignment>,
+    /// Consumer marker, always `Consumer::Assurance` for this API.
+    pub consumer: Consumer,
+    /// Whether the owner allows this read.
+    pub read: bool,
+    /// Whether sensitive gate references are allowed; always false here.
+    pub read_token: bool,
+    /// Approved common contract and revision for each machine.
+    pub contracts: BTreeMap<String, (String, String)>,
+}
+
+/// Token-free identity projection of an authenticated persisted M72 decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssuranceEvent {
+    /// Exact persisted event id, used as the M72 EventId issued id.
+    pub id: String,
+    /// Persisted event kind, such as `gate.acknowledged`.
+    pub kind: String,
+    /// Declared M72 machine event, E287 or E288.
+    pub event_kind: String,
+    /// Persisted hash of the exact event.
+    pub hash: String,
+    /// Persisted workflow gate subject id.
+    pub subject_id: String,
+    /// Persisted subject revision.
+    pub subject_revision: u64,
+}
+
+impl AssuranceReadCut {
+    fn from_owner(cut: &Cut, admission_request: Request) -> Self {
+        Self {
+            original: cut.original.clone(),
+            admission_request,
+            authorization: cut.authorization.clone(),
+            cause: cut.cause.clone(),
+            invocation: cut.invocation.clone(),
+            definition_hash: cut.definition_hash.clone(),
+            principal: cut.principal.clone(),
+            actor: cut.actor,
+            role: cut.role.clone(),
+            issuer: cut.issuer.clone(),
+            assignment: cut.assignment.clone(),
+            current_assignment: cut.current_assignment.clone(),
+            consumer: Consumer::Assurance,
+            read: cut.read,
+            read_token: false,
+            contracts: cut.contracts.clone(),
         }
     }
 }

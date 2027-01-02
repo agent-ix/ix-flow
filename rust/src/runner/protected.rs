@@ -18,6 +18,33 @@ impl Runner {
         self
     }
 
+    /// Visit the exact M72 gate named by the authenticated M70 observation
+    /// source. `gate_proof` comes from `Observation::Source` and is distinct
+    /// from the M70 locator original carried opaquely in `query`. Flow resolves
+    /// the M71 admission and read requests from its ledger before visiting.
+    #[implements("FR-026-AC-8")]
+    pub fn with_assurance_readback<Q, T>(
+        &self,
+        gate_proof: &workflow::Proof,
+        query: &Q,
+        visit: impl FnOnce(
+            &workflow::AssuranceReadCut,
+            &workflow::Reply,
+            &Q,
+            &workflow::AssuranceEvent,
+        ) -> T,
+    ) -> Result<T> {
+        let authority = self
+            .authority
+            .as_deref()
+            .ok_or_else(|| workflow::unknown("owner fence"))?;
+        let store = self
+            .protected_store
+            .as_ref()
+            .ok_or_else(|| workflow::unknown("protected store"))?;
+        workflow::assurance_readback(store, authority, gate_proof, query, visit)
+    }
+
     /// Submit an explicit internal, control or gate request. No operation
     /// falls back to a local write when owner evidence is unavailable.
     #[implements("FR-026-AC-8")]

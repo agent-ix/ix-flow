@@ -1623,6 +1623,119 @@ fn neighboring_machines_only_read_bound_receipts() {
     }
 }
 
+#[trace("FR-026-AC-6", "FR-026-AC-7", "SWM-2134")]
+#[test]
+fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
+    let mut s = Scenario::new();
+    let token = s.defer();
+    let decision_key = format!("request/{}", s.sequence + 1);
+    let decision = s.step(Command::Approve { token }, "permitted_human");
+    assert_eq!(decision.events[0].payload["event_kind"], "E287");
+    let original = Proof {
+        authority: "ix-flow".into(),
+        reference: decision.events[0].id.clone(),
+    };
+    let token_reference = decision.events[0].payload["payload"]["token"]["issued_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut read = s.offer(Command::Read, "observer");
+    read.original.key = decision_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Assurance);
+    read.read_token = false;
+    read.presentation = Some((
+        principal("person"),
+        token_reference.clone(),
+        vec!["approve".into()],
+    ));
+    let request = read.original.clone();
+    let owner_read = read.clone();
+    s.lab.register(read, BEFORE);
+    {
+        let owner = s.lab.acquire(&request.run, &request.key).unwrap();
+        assert!(matches!(owner.cut().consumer, Some(Consumer::Assurance)));
+        assert!(!owner.cut().read_token);
+    }
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()));
+    let mut visited = false;
+    let wrong_gate = Proof {
+        authority: "ix-flow".into(),
+        reference: "evt_not_in_ledger".into(),
+    };
+    let query = (
+        "event(25)",
+        "plan-key",
+        "scope",
+        ["required-method"],
+        original.reference.as_str(),
+    );
+    let ledger_path = s.dir.path().join("governed.json");
+    let before = std::fs::read(&ledger_path).unwrap();
+    for bad_original in [
+        wrong_gate,
+        Proof {
+            authority: "ix-flow".into(),
+            reference: String::new(),
+        },
+    ] {
+        let rejected = runner.with_assurance_readback(&bad_original, &query, |_, _, _, _| {
+            visited = true;
+        });
+        assert!(rejected.is_err());
+        assert!(!visited);
+    }
+
+    let mut wrong_run = owner_read.clone();
+    wrong_run.original.run = "another-run".into();
+    let mut wrong_key = owner_read.clone();
+    wrong_key.original.key = "another-key".into();
+    let mut wrong_consumer = owner_read.clone();
+    wrong_consumer.consumer = None;
+    let mut token_read = owner_read.clone();
+    token_read.read_token = true;
+    for wrong_cut in [wrong_run, wrong_key, wrong_consumer, token_read] {
+        let authority = Lab::default();
+        authority.register(wrong_cut, BEFORE);
+        let wrong_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+            .with_authority(Box::new(authority));
+        let rejected = wrong_runner.with_assurance_readback(&original, &query, |_, _, _, _| {
+            visited = true;
+        });
+        assert!(rejected.is_err());
+        assert!(!visited);
+    }
+    let observed = runner
+        .with_assurance_readback(&original, &query, |cut, reply, query, event| {
+            assert!(matches!(cut.consumer, Consumer::Assurance));
+            assert!(!cut.read_token);
+            assert_eq!(cut.original, request);
+            assert_eq!(cut.admission_request.run, "demo");
+            assert_eq!(cut.admission_request.key, "request/1");
+            assert!(matches!(cut.admission_request.command, Command::Create));
+            assert_eq!(reply.instance.0["id"], "demo");
+            assert_eq!(reply.instance.0["records"]["outcome"], original.reference);
+            assert_eq!(event.id, original.reference);
+            assert_eq!(event.event_kind, "E287");
+            assert_eq!(
+                query,
+                &(
+                    "event(25)",
+                    "plan-key",
+                    "scope",
+                    ["required-method"],
+                    original.reference.as_str()
+                )
+            );
+            assert!(!format!("{cut:?}{reply:?}{event:?}").contains(&token_reference));
+            reply.instance.0["stateVersion"].as_u64().unwrap()
+        })
+        .unwrap();
+    assert_eq!(observed, s.revision);
+    assert_eq!(std::fs::read(ledger_path).unwrap(), before);
+}
+
 #[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
 #[test]
 fn recipe_steps_have_independent_keys_and_stop_at_the_original_reservation() {
