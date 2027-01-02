@@ -1975,6 +1975,7 @@ fn production_m70_authority_refuses_missing_owner_and_revision_change() {
     read.read_token = false;
     read.presentation = None;
     let request = read.original.clone();
+    let owner_read = read.clone();
     s.lab.register(read, BEFORE);
     let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."));
     let before = std::fs::read(s.dir.path().join("governed.json")).unwrap();
@@ -1988,6 +1989,39 @@ fn production_m70_authority_refuses_missing_owner_and_revision_change() {
     );
     assert!(missing.is_err());
     assert!(!visited);
+    assert_eq!(
+        std::fs::read(s.dir.path().join("governed.json")).unwrap(),
+        before
+    );
+
+    for invalid in [
+        {
+            let mut cut = owner_read.clone();
+            cut.permitted = None;
+            cut
+        },
+        {
+            let mut cut = owner_read.clone();
+            cut.current_assignment = Some(Assignment {
+                role: ("reviewer".into(), "v1".into()),
+                task: ("task".into(), "v1".into()),
+                case: ("task".into(), "case-1".into(), "revision-1".into()),
+                assignment: ("assigned".into(), 1),
+            });
+            cut
+        },
+    ] {
+        let owner = Lab::default();
+        owner.register(invalid, BEFORE);
+        let refused =
+            runner.with_assurance_readback(&gate, &(), &owner, |_, _, _, _| visited = true);
+        assert!(refused.is_err());
+        assert!(!visited);
+        assert_eq!(
+            std::fs::read(s.dir.path().join("governed.json")).unwrap(),
+            before
+        );
+    }
 
     let mut changed = s.offer(Command::Recover, "run_owner");
     changed.original.revision = request.revision;

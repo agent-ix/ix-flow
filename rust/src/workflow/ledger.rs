@@ -238,16 +238,11 @@ impl<Q> Authority for M71AssuranceAuthority<'_, Q> {
             || !owner_cut.read
             || owner_cut.read_token
             || !matches!(owner_cut.consumer.as_ref(), Some(Consumer::Assurance))
+            || owner_cut.permitted != Some(true)
             || owner_cut.invocation != admission.correlation_id
             || owner_cut.definition_hash != admission.definition_hash
-            || owner_cut
-                .assignment
-                .as_ref()
-                .is_some_and(|owner_assignment| Some(owner_assignment) != assignment.as_ref())
-            || owner_cut
-                .current_assignment
-                .as_ref()
-                .is_some_and(|owner_assignment| Some(owner_assignment) != assignment.as_ref())
+            || owner_cut.assignment != assignment
+            || owner_cut.current_assignment != assignment
         {
             return Err(unknown("M70 assurance read scope"));
         }
@@ -272,12 +267,12 @@ impl<Q> Authority for M71AssuranceAuthority<'_, Q> {
             actor: owner_cut.actor,
             role: owner_cut.role.clone(),
             issuer: owner_cut.issuer.clone(),
-            assignment: assignment.clone(),
-            current_assignment: assignment,
+            assignment: owner_cut.assignment.clone(),
+            current_assignment: owner_cut.current_assignment.clone(),
             consumer: Some(Consumer::Assurance),
             contracts: owner_cut.contracts.clone(),
             facts: owner_cut.facts.clone(),
-            permitted: Some(true),
+            permitted: owner_cut.permitted,
             read: true,
             read_token: false,
             human: None,
