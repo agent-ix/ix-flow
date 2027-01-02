@@ -1650,6 +1650,7 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         vec!["approve".into()],
     ));
     let request = read.original.clone();
+    let owner_read = read.clone();
     s.lab.register(read, BEFORE);
     {
         let owner = s.lab.acquire(&request.run, &request.key).unwrap();
@@ -1669,12 +1670,41 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         ["required-method"],
         original.reference.as_str(),
     );
-    let rejected = runner.with_assurance_readback(&wrong_gate, &query, |_, _, _, _| {
-        visited = true;
-        ()
-    });
-    assert!(rejected.is_err());
-    assert!(!visited);
+    let ledger_path = s.dir.path().join("governed.json");
+    let before = std::fs::read(&ledger_path).unwrap();
+    for bad_original in [
+        wrong_gate,
+        Proof {
+            authority: "ix-flow".into(),
+            reference: String::new(),
+        },
+    ] {
+        let rejected = runner.with_assurance_readback(&bad_original, &query, |_, _, _, _| {
+            visited = true;
+        });
+        assert!(rejected.is_err());
+        assert!(!visited);
+    }
+
+    let mut wrong_run = owner_read.clone();
+    wrong_run.original.run = "another-run".into();
+    let mut wrong_key = owner_read.clone();
+    wrong_key.original.key = "another-key".into();
+    let mut wrong_consumer = owner_read.clone();
+    wrong_consumer.consumer = None;
+    let mut token_read = owner_read.clone();
+    token_read.read_token = true;
+    for wrong_cut in [wrong_run, wrong_key, wrong_consumer, token_read] {
+        let authority = Lab::default();
+        authority.register(wrong_cut, BEFORE);
+        let wrong_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+            .with_authority(Box::new(authority));
+        let rejected = wrong_runner.with_assurance_readback(&original, &query, |_, _, _, _| {
+            visited = true;
+        });
+        assert!(rejected.is_err());
+        assert!(!visited);
+    }
     let observed = runner
         .with_assurance_readback(&original, &query, |cut, reply, query, event| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
@@ -1701,6 +1731,7 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         })
         .unwrap();
     assert_eq!(observed, s.revision);
+    assert_eq!(std::fs::read(ledger_path).unwrap(), before);
 }
 
 #[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
