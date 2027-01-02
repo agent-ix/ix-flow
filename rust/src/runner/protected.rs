@@ -19,27 +19,28 @@ impl Runner {
     }
 
     /// Visit an exact M72 workflow decision under the authenticated M70 read
-    /// fence. `original` must identify an ix-flow E287/E288 event. `query` is
-    /// the caller's typed in-process M70 request; it is never decoded from wire
-    /// data or used to choose the workflow run or authority. The callback
-    /// receives the current projection and verified event identity, without
-    /// the decision event payload, before the Flow owner fence is released.
+    /// fence. Flow resolves the run and gate from its own ledger, then passes
+    /// the typed M70 coordinates and verified receipt before releasing the
+    /// owner fence.
     #[implements("FR-026-AC-8")]
-    pub fn with_assurance_readback<Q, T>(
+    pub fn with_assurance<P, S, M, T, E>(
         &self,
-        original: &workflow::Proof,
-        query: &Q,
-        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply, &workflow::Proof, &Q) -> T,
-    ) -> Result<T> {
+        query: &workflow::AssuranceQuery<P, S, M>,
+        visit: impl FnOnce(
+            &workflow::AssuranceReceipt<'_, P, S, M>,
+            &workflow::AssuranceReadCut,
+            &workflow::Reply,
+        ) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, workflow::AssuranceError<E>> {
         let authority = self
             .authority
             .as_deref()
-            .ok_or_else(|| workflow::unknown("owner fence"))?;
+            .ok_or_else(|| workflow::AssuranceError::Flow(workflow::unknown("owner fence")))?;
         let store = self
             .protected_store
             .as_ref()
-            .ok_or_else(|| workflow::unknown("protected store"))?;
-        workflow::assurance_readback(store, authority, original, query, visit)
+            .ok_or_else(|| workflow::AssuranceError::Flow(workflow::unknown("protected store")))?;
+        workflow::assurance_readback(store, authority, query, visit)
     }
 
     /// Submit an explicit internal, control or gate request. No operation

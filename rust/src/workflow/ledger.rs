@@ -828,20 +828,42 @@ pub(crate) fn execute(
 
 /// Read the workflow decision named by an authenticated assurance source
 /// while keeping the owner fence held through the caller's observation.
-pub(crate) fn assurance_readback<Q, T>(
+pub(crate) fn assurance_readback<P, S, M, T, E>(
     store: &Store,
     authority: &dyn Authority,
-    original: &Proof,
-    query: &Q,
-    visit: impl FnOnce(&AssuranceReadCut, &Reply, &Proof, &Q) -> T,
-) -> Result<T> {
-    let request = locate_decision(store, original, &synchronize)?;
+    query: &AssuranceQuery<P, S, M>,
+    visit: impl FnOnce(
+        &AssuranceReceipt<'_, P, S, M>,
+        &AssuranceReadCut,
+        &Reply,
+    ) -> std::result::Result<T, E>,
+) -> std::result::Result<T, AssuranceError<E>> {
+    let gate = Proof {
+        authority: query.gate.issuer.clone(),
+        reference: query.gate.issued_id.clone(),
+    };
+    let request =
+        locate_decision(store, &query.run, &gate, &synchronize).map_err(AssuranceError::Flow)?;
     let mut result = None;
     let mut visit = Some(visit);
     let mut observe = |cut: &Cut, reply: &Reply, decision: &Proof| {
         if let Some(visit) = visit.take() {
             let safe_cut = AssuranceReadCut::from_owner(cut);
-            result = Some(visit(&safe_cut, reply, decision, query));
+            let receipt = AssuranceReceipt {
+                plan: &query.plan,
+                scope: &query.scope,
+                method: &query.method,
+                run: &query.run,
+                revision: reply
+                    .instance
+                    .0
+                    .get("stateVersion")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default(),
+                gate: &query.gate,
+                workflow_receipt: decision.clone(),
+            };
+            result = Some(visit(&receipt, &safe_cut, reply));
         }
     };
     transact_inner(
@@ -850,14 +872,18 @@ pub(crate) fn assurance_readback<Q, T>(
         &request,
         None,
         &synchronize,
-        Some(original),
+        Some(&gate),
         Some(&mut observe),
-    )?;
-    result.ok_or_else(|| unknown("assurance readback callback"))
+    )
+    .map_err(AssuranceError::Flow)?;
+    result
+        .ok_or_else(|| AssuranceError::Flow(unknown("assurance readback callback")))?
+        .map_err(AssuranceError::Visit)
 }
 
 fn locate_decision(
     store: &Store,
+    run: &RunCoordinate,
     original: &Proof,
     sync: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<Request> {
@@ -871,6 +897,7 @@ fn locate_decision(
         let wire = &event.payload;
         let decision = matches!(wire["event_kind"].as_str(), Some("E287" | "E288"));
         (record.row.starts_with("M72-")
+            && record.request.run == run.issued_id()
             && event.id == original.reference
             && wire["event_id"]["kind"] == "event"
             && wire["event_id"]["issuer"] == original.authority

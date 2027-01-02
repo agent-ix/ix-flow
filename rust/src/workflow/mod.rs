@@ -18,6 +18,75 @@ pub use ledger::Reply;
 pub(crate) use ledger::{assurance_readback, check_local, execute};
 pub(crate) use run::edge;
 
+/// Typed coordinate of one persisted M71 workflow run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunCoordinate(String);
+
+impl RunCoordinate {
+    /// Construct a run coordinate from the trusted M70 locator.
+    pub fn new(issued_id: impl Into<String>) -> Self {
+        Self(issued_id.into())
+    }
+
+    pub(crate) fn issued_id(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Exact event identity supplied by the authenticated M70 source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventId {
+    /// Event issuer.
+    pub issuer: String,
+    /// Immutable event id issued by that owner.
+    pub issued_id: String,
+}
+
+/// Typed M70 lookup coordinates. Plan, scope and method retain their Quoin
+/// types through the callback; Flow resolves only the run and gate against its
+/// own immutable ledger.
+#[derive(Debug, Clone)]
+pub struct AssuranceQuery<P, S, M> {
+    /// Plan coordinate from the trusted M70 cut.
+    pub plan: P,
+    /// Typed M70 scope from the trusted cut.
+    pub scope: S,
+    /// Required Quoin method coordinate.
+    pub method: M,
+    /// M71 run coordinate from the trusted M70 locator.
+    pub run: RunCoordinate,
+    /// Exact expected M72 decision event.
+    pub gate: EventId,
+}
+
+/// Flow-verified M71/M72 receipt passed while the owner fence is held.
+#[derive(Debug, Clone)]
+pub struct AssuranceReceipt<'a, P, S, M> {
+    /// Plan coordinate supplied by the authenticated M70 cut.
+    pub plan: &'a P,
+    /// M70 scope supplied by the authenticated cut.
+    pub scope: &'a S,
+    /// Required method coordinate supplied by the authenticated cut.
+    pub method: &'a M,
+    /// Verified persisted M71 run coordinate.
+    pub run: &'a RunCoordinate,
+    /// Current M71 revision at the read fence.
+    pub revision: u64,
+    /// Exact current M72 decision event identity.
+    pub gate: &'a EventId,
+    /// Exact Flow-issued M72 workflow receipt identity.
+    pub workflow_receipt: Proof,
+}
+
+/// Error from Flow lookup or from the caller's observation callback.
+#[derive(Debug)]
+pub enum AssuranceError<E> {
+    /// Flow could not authenticate or read the requested owner record.
+    Flow(CoreError),
+    /// The caller's reducer or observation rejected the verified receipt.
+    Visit(E),
+}
+
 /// The approved workflow binding. Only the definition reader constructs this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
