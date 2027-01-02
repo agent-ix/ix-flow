@@ -1663,22 +1663,40 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         authority: "ix-flow".into(),
         reference: "evt_not_in_ledger".into(),
     };
-    let query = ("plan-key", "scope", ["required-method"], original.reference.as_str());
-    let rejected = runner.with_assurance_readback(&wrong_gate, &query, |_, _, _| {
+    let query = (
+        "plan-key",
+        "scope",
+        ["required-method"],
+        original.reference.as_str(),
+    );
+    let rejected = runner.with_assurance_readback(&wrong_gate, &query, |_, _, _, _| {
         visited = true;
         ()
     });
     assert!(rejected.is_err());
     assert!(!visited);
     let observed = runner
-        .with_assurance_readback(&original, &query, |cut, reply, query| {
+        .with_assurance_readback(&original, &query, |cut, reply, query, event| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(cut.original, request);
+            assert_eq!(cut.admission_request.run, "demo");
+            assert_eq!(cut.admission_request.key, "request/1");
+            assert!(matches!(cut.admission_request.command, Command::Create));
             assert_eq!(reply.instance.0["id"], "demo");
             assert_eq!(reply.instance.0["records"]["outcome"], original.reference);
-            assert_eq!(query, &("plan-key", "scope", ["required-method"], original.reference.as_str()));
-            assert!(!format!("{cut:?}{reply:?}").contains(&token_reference));
+            assert_eq!(event.id, original.reference);
+            assert_eq!(event.event_kind, "E287");
+            assert_eq!(
+                query,
+                &(
+                    "plan-key",
+                    "scope",
+                    ["required-method"],
+                    original.reference.as_str()
+                )
+            );
+            assert!(!format!("{cut:?}{reply:?}{event:?}").contains(&token_reference));
             reply.instance.0["stateVersion"].as_u64().unwrap()
         })
         .unwrap();

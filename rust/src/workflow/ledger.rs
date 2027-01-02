@@ -833,15 +833,18 @@ pub(crate) fn assurance_readback<Q, T>(
     authority: &dyn Authority,
     original: &Proof,
     query: &Q,
-    visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q) -> T,
+    visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q, &AssuranceEvent) -> T,
 ) -> Result<T> {
-    let request = locate_decision(store, original, &synchronize)?;
+    let located = locate_decision(store, original, &synchronize)?;
+    let request = located.read_request;
+    let admission_request = located.admission_request;
+    let decision = located.decision;
     let mut result = None;
     let mut visit = Some(visit);
     let mut observe = |cut: &Cut, reply: &Reply, _decision: &Proof| {
         if let Some(visit) = visit.take() {
-            let safe_cut = AssuranceReadCut::from_owner(cut);
-            result = Some(visit(&safe_cut, reply, query));
+            let safe_cut = AssuranceReadCut::from_owner(cut, admission_request.clone());
+            result = Some(visit(&safe_cut, reply, query, &decision));
         }
     };
     transact_inner(
@@ -856,11 +859,17 @@ pub(crate) fn assurance_readback<Q, T>(
     result.ok_or_else(|| unknown("assurance readback callback"))
 }
 
+struct LocatedDecision {
+    read_request: Request,
+    admission_request: Request,
+    decision: AssuranceEvent,
+}
+
 fn locate_decision(
     store: &Store,
     original: &Proof,
     sync: &dyn Fn(&Path) -> io::Result<()>,
-) -> Result<Request> {
+) -> Result<LocatedDecision> {
     if original.authority != "ix-flow" || original.reference.trim().is_empty() {
         return Err(unknown("workflow decision identity"));
     }
@@ -895,12 +904,50 @@ fn locate_decision(
     if !current_gate_matches(record, current, event, original) {
         return Err(unknown("workflow decision is no longer current"));
     }
-    Ok(Request {
-        run: record.request.run.clone(),
-        key: record.request.key.clone(),
-        revision: current.revision,
-        gate: None,
-        command: Command::Read,
+    let mut admissions = ledger.records.iter().filter(|candidate| {
+        candidate.row == "M71-admission" && candidate.request.run == record.request.run
+    });
+    let admission = admissions
+        .next()
+        .ok_or_else(|| unknown("workflow admission original"))?;
+    if admissions.next().is_some() {
+        return Err(unknown("ambiguous workflow admission original"));
+    }
+    let admission_event = admission
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("workflow admission original"))?;
+    if admission_event.payload["event_kind"] != "E284"
+        || admission.definition_hash != record.definition_hash
+        || admission.invocation != record.invocation
+    {
+        return Err(unknown("workflow admission binding"));
+    }
+    Ok(LocatedDecision {
+        read_request: Request {
+            run: record.request.run.clone(),
+            key: record.request.key.clone(),
+            revision: current.revision,
+            gate: None,
+            command: Command::Read,
+        },
+        admission_request: admission.request.clone(),
+        decision: AssuranceEvent {
+            id: event.id.clone(),
+            kind: event.kind.clone(),
+            event_kind: event.payload["event_kind"]
+                .as_str()
+                .ok_or_else(|| unknown("workflow decision original"))?
+                .to_owned(),
+            hash: event.hash.clone(),
+            subject_id: event.payload["subject_id"]["issued_id"]
+                .as_str()
+                .ok_or_else(|| unknown("workflow decision subject"))?
+                .to_owned(),
+            subject_revision: event.payload["subject_revision"]["value"]
+                .as_u64()
+                .ok_or_else(|| unknown("workflow decision revision"))?,
+        },
     })
 }
 

@@ -446,6 +446,8 @@ impl Cut {
 pub struct AssuranceReadCut {
     /// Authenticated read request for the resolved run and key.
     pub original: Request,
+    /// Persisted M71 admission request that created the resolved run.
+    pub admission_request: Request,
     /// Owner-authenticated grant for this read.
     pub authorization: Proof,
     /// Original owner-issued input occurrence for this read.
@@ -476,10 +478,28 @@ pub struct AssuranceReadCut {
     pub contracts: BTreeMap<String, (String, String)>,
 }
 
+/// Token-free identity projection of an authenticated persisted M72 decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssuranceEvent {
+    /// Exact persisted event id, used as the M72 EventId issued id.
+    pub id: String,
+    /// Persisted event kind, such as `gate.acknowledged`.
+    pub kind: String,
+    /// Declared M72 machine event, E287 or E288.
+    pub event_kind: String,
+    /// Persisted hash of the exact event.
+    pub hash: String,
+    /// Persisted workflow gate subject id.
+    pub subject_id: String,
+    /// Persisted subject revision.
+    pub subject_revision: u64,
+}
+
 impl AssuranceReadCut {
-    fn from_owner(cut: &Cut) -> Self {
+    fn from_owner(cut: &Cut, admission_request: Request) -> Self {
         Self {
             original: cut.original.clone(),
+            admission_request,
             authorization: cut.authorization.clone(),
             cause: cut.cause.clone(),
             invocation: cut.invocation.clone(),

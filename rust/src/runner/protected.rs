@@ -19,14 +19,19 @@ impl Runner {
     }
 
     /// Visit an exact M72 workflow decision under the authenticated M70 read
-    /// fence. Flow resolves the run and request key from its own protected
-    /// ledger and invokes the callback before releasing the owner fence.
+    /// fence. Flow resolves the M71 admission request and read request from its
+    /// own protected ledger and invokes the callback before releasing the fence.
     #[implements("FR-026-AC-8")]
     pub fn with_assurance_readback<Q, T>(
         &self,
         original: &workflow::Proof,
         query: &Q,
-        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply, &Q) -> T,
+        visit: impl FnOnce(
+            &workflow::AssuranceReadCut,
+            &workflow::Reply,
+            &Q,
+            &workflow::AssuranceEvent,
+        ) -> T,
     ) -> Result<T> {
         let authority = self
             .authority
