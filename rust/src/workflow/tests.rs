@@ -1737,6 +1737,102 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
     assert_eq!(std::fs::read(ledger_path).unwrap(), before);
 }
 
+#[trace("FR-026-AC-6", "FR-026-AC-8", "SWM-2133")]
+#[test]
+fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
+    let mut s = Scenario::new();
+    let assignment = Assignment {
+        role: ("reviewer".into(), "v1".into()),
+        task: ("task".into(), "v1".into()),
+        case: ("task".into(), "case-1".into(), "v3".into()),
+        assignment: ("assigned".into(), 7),
+    };
+    let mut admission = s.offer(Command::Create, "run_owner");
+    admission.assignment = Some(assignment.clone());
+    admission.current_assignment = Some(assignment.clone());
+    let admission_request = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &admission_request, Some(&s.pin)).unwrap();
+    let original = qualified_proof(&admitted.events[0].id);
+    let event = admitted.events[0].clone();
+
+    let mut read = s.offer(Command::Read, "board_reader");
+    read.original.key = admission_request.key.clone();
+    read.assignment = Some(assignment.clone());
+    read.current_assignment = Some(assignment.clone());
+    read.consumer = Some(Consumer::Board(assignment.clone()));
+    read.read_token = false;
+    read.presentation = None;
+    let request = read.original.clone();
+    s.lab.register(read, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(s.lab.clone()));
+    let ledger_path = s.dir.path().join("governed.json");
+    let before = std::fs::read(&ledger_path).unwrap();
+
+    let wrong_proof = Proof {
+        authority: "Board".into(),
+        reference: original.reference.clone(),
+    };
+    let mut visited = false;
+    assert!(runner
+        .with_m71_original_readback(&wrong_proof, &(), |_, _, _| visited = true)
+        .is_err());
+    assert!(!visited);
+
+    let receipt = runner
+        .with_m71_original_readback(&original, &(), |cut, receipt, query| {
+            assert!(s.lab.0.try_lock().is_err());
+            assert_eq!(cut.original, request);
+            assert_eq!(cut.admission_request, admission_request);
+            assert_eq!(cut.invocation, "Board/intent");
+            assert_eq!(cut.definition_hash, s.pin.content_hash);
+            assert_eq!(cut.assignment, assignment);
+            assert!(matches!(cut.consumer, Consumer::Board(_)));
+            assert!(cut.read);
+            assert!(!cut.read_token);
+            assert_eq!(query, &());
+            assert_eq!(receipt.id, event.id);
+            assert_eq!(receipt.issuer, "ix-flow");
+            assert_eq!(receipt.event_kind, "E284");
+            assert_eq!(receipt.schema_version, "1");
+            assert_eq!(receipt.subject_id, "demo");
+            assert_eq!(receipt.subject_revision, 0);
+            assert_eq!(receipt.effect_intent_kind, "effect_intent");
+            assert_eq!(receipt.effect_intent_issuer, "Board");
+            assert_eq!(receipt.effect_intent_id, "Board/intent");
+            assert_eq!(receipt.correlation_id, "Board/intent");
+            assert_eq!(receipt.definition_hash, s.pin.content_hash);
+            assert_eq!(receipt.hash, event.hash);
+            assert_eq!(
+                receipt.canonical_bytes,
+                crate::json::canonical(&event.payload).into_bytes()
+            );
+            receipt.clone()
+        })
+        .unwrap();
+    let replay = runner
+        .with_m71_original_readback(&original, &(), |_, receipt, _| receipt.clone())
+        .unwrap();
+    assert_eq!(receipt, replay);
+    assert_eq!(std::fs::read(ledger_path).unwrap(), before);
+
+    let mut wrong_consumer = s.offer(Command::Read, "board_reader");
+    wrong_consumer.original.key = admission_request.key;
+    wrong_consumer.assignment = Some(assignment.clone());
+    wrong_consumer.current_assignment = Some(assignment);
+    wrong_consumer.consumer = None;
+    wrong_consumer.read_token = false;
+    wrong_consumer.presentation = None;
+    let authority = Lab::default();
+    authority.register(wrong_consumer, BEFORE);
+    let refused = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_authority(Box::new(authority))
+        .with_m71_original_readback(&original, &(), |_, _, _| visited = true);
+    assert!(refused.is_err());
+    assert!(!visited);
+}
+
 fn qualified_proof(id: &str) -> Proof {
     Proof {
         authority: "ix-flow".into(),

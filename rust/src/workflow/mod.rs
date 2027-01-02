@@ -15,7 +15,9 @@ mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
 pub use ledger::Reply;
-pub(crate) use ledger::{assurance_readback, check_local, execute, qualification_readback};
+pub(crate) use ledger::{
+    assurance_readback, check_local, execute, m71_original_readback, qualification_readback,
+};
 pub(crate) use run::edge;
 
 /// The approved workflow binding. Only the definition reader constructs this.
@@ -493,6 +495,77 @@ pub struct AssuranceEvent {
     pub subject_id: String,
     /// Persisted subject revision.
     pub subject_revision: u64,
+}
+
+/// Token-free authenticated M29 owner cut for reading an immutable M71
+/// admission original. The caller supplies no run, key, or assignment.
+#[derive(Debug, Clone)]
+pub struct M71OriginalReadCut {
+    /// Authenticated read request resolved from the persisted E284 original.
+    pub original: Request,
+    /// Exact M71 admission request that created the run.
+    pub admission_request: Request,
+    /// Owner-authenticated grant for this read.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this read.
+    pub cause: Proof,
+    /// Board invocation bound by the owner.
+    pub invocation: String,
+    /// Exact workflow definition hash bound by the owner.
+    pub definition_hash: String,
+    /// Authenticated principal.
+    pub principal: String,
+    /// Authenticated actor type.
+    pub actor: crate::event::ActorKind,
+    /// Applicable workflow role.
+    pub role: String,
+    /// Issuer of this owner read.
+    pub issuer: String,
+    /// Exact assignment selected by the owner.
+    pub assignment: Assignment,
+    /// Independently checked current assignment.
+    pub current_assignment: Assignment,
+    /// Consumer marker, always the owner-authenticated Board assignment.
+    pub consumer: Consumer,
+    /// Whether the owner allows this read; always true for this callback.
+    pub read: bool,
+    /// Whether gate tokens may be read; always false for this callback.
+    pub read_token: bool,
+}
+
+/// Immutable, canonical projection of the persisted M71 E284 original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct M71OriginalReceipt {
+    /// E284 EventId issued by ix-flow.
+    pub id: String,
+    /// Persisted Flow event kind.
+    pub kind: String,
+    /// Issuer of the immutable EventId, always ix-flow.
+    pub issuer: String,
+    /// Declared M71 event kind, always E284.
+    pub event_kind: String,
+    /// Original schema version.
+    pub schema_version: String,
+    /// Persisted event hash.
+    pub hash: String,
+    /// Workflow run subject id.
+    pub subject_id: String,
+    /// Workflow run subject revision.
+    pub subject_revision: u64,
+    /// M71 invocation correlation identity.
+    pub correlation_id: String,
+    /// Exact effect intent kind.
+    pub effect_intent_kind: String,
+    /// Exact effect intent issuer.
+    pub effect_intent_issuer: String,
+    /// Exact effect intent issued id.
+    pub effect_intent_id: String,
+    /// Definition reference carried by E284.
+    pub definition_id: String,
+    /// Definition hash stored by the M71 owner record.
+    pub definition_hash: String,
+    /// Canonical serialized E284 payload bytes, without a lossy M29 DTO.
+    pub canonical_bytes: Vec<u8>,
 }
 
 /// Exact Flow original event identities requested by a qualified M76 read.
