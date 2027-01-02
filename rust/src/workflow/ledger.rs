@@ -1018,6 +1018,31 @@ pub(super) fn transact(
     };
     let result = match decide(&ctx, delayed.as_ref().or(current)) {
         Ok(mut movement) => {
+            if matches!(movement.row.as_str(), "M71-B33" | "M71-B34") {
+                let (_, committed) = movement
+                    .run
+                    .committed
+                    .as_ref()
+                    .ok_or_else(|| unknown("E285"))?;
+                let original = ledger
+                    .records
+                    .iter()
+                    .find(|record| record.original == *committed)
+                    .ok_or_else(|| unknown("original E285 receipt"))?;
+                let original_run = original
+                    .run
+                    .as_ref()
+                    .ok_or_else(|| unknown("original E285 run"))?;
+                if original.event.as_ref().is_none_or(|event| {
+                    event.payload["event_kind"] != "E285"
+                        || event.payload["payload"]["revision"]["value"]
+                            != original_run.revision
+                }) || original_run.committed.as_ref() != movement.run.committed.as_ref()
+                {
+                    return Err(unknown("original E285 receipt"));
+                }
+                movement.run = original_run.clone();
+            }
             if delayed.is_some() {
                 if movement.run.gate()?.state != GateState::Superseded {
                     return Err(unknown("supersession"));
