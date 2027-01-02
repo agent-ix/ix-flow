@@ -11,6 +11,23 @@ impl Runner {
         self
     }
 
+    /// Compose the production read-only Board assignment authority around
+    /// the host's Board M12 current-assignment callback. A missing or refused
+    /// callback keeps the protected read unavailable.
+    #[implements("FR-026-AC-8")]
+    pub fn with_m12_assignment_readback(
+        mut self,
+        readback: Box<dyn workflow::M12AssignmentReadback>,
+    ) -> Self {
+        if let Some(store) = self.protected_store.as_ref() {
+            self.authority = Some(Box::new(workflow::BoardAssignmentAuthority::new(
+                store.clone(),
+                readback,
+            )));
+        }
+        self
+    }
+
     /// Supply original operation coordinates to the next Runner call.
     #[implements("FR-026-AC-8")]
     pub fn with_request(mut self, key: String, revision: u64, gate: Option<Compare>) -> Self {

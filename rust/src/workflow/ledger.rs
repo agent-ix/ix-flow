@@ -1,5 +1,6 @@
 //! One writer and one durable history for both machines. The current run and
 //! gate are the last committed snapshot for that run, never a second cache.
+use super::M12AssignmentReadback;
 use super::*;
 use crate::event::{verify_chain, Event, GENESIS_HASH};
 use crate::instance::Instance;
@@ -49,6 +50,166 @@ struct Ledger {
     version: u8,
     head: String,
     records: Vec<Record>,
+}
+
+/// Read-only Board assignment authority used by the production M29 receipt
+/// reader. The host supplies exactly one Board-owned M12 readback callback.
+/// This fence authenticates the current assignment only; it does not join a
+/// M29 E160 to the M71 invocation or definition hash.
+pub(crate) struct BoardAssignmentAuthority {
+    store: Store,
+    readback: Box<dyn M12AssignmentReadback>,
+}
+
+impl BoardAssignmentAuthority {
+    pub(crate) fn new(store: Store, readback: Box<dyn M12AssignmentReadback>) -> Self {
+        Self { store, readback }
+    }
+}
+
+struct BoardAssignmentFence {
+    cut: Cut,
+}
+
+impl Fence for BoardAssignmentFence {
+    fn cut(&self) -> &Cut {
+        &self.cut
+    }
+
+    fn now(&self) -> Result<String> {
+        Err(unknown(
+            "read-only Board assignment fence has no mutation clock",
+        ))
+    }
+}
+
+impl Authority for BoardAssignmentAuthority {
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+        let (
+            authorization,
+            invocation,
+            definition_hash,
+            principal,
+            actor,
+            role,
+            issuer,
+            assignment,
+            evidence,
+            event,
+            revision,
+        ) = {
+            let _lock = self.store.lock()?;
+            let ledger = Ledger::open(self.store.root(), &synchronize)?;
+            let mut admissions = ledger.records.iter().filter(|record| {
+                record.row == "M71-admission"
+                    && record.request.run == run
+                    && record.request.key == key
+                    && matches!(record.request.command, Command::Create)
+                    && record
+                        .event
+                        .as_ref()
+                        .is_some_and(|event| event.payload["event_kind"] == "E284")
+            });
+            let admission = admissions
+                .next()
+                .ok_or_else(|| unknown("M71 admission for Board assignment read"))?;
+            if admissions.next().is_some() {
+                return Err(unknown("ambiguous M71 admission for Board assignment read"));
+            }
+            let current = ledger
+                .current(run)
+                .ok_or_else(|| unknown("M71 current run for Board assignment read"))?;
+            if current.assignment != admission.assignment
+                || current.definition != admission.definition_hash
+                || current.invocation != admission.invocation
+            {
+                return Err(unknown("M71 current assignment binding"));
+            }
+            let assignment = admission
+                .assignment
+                .clone()
+                .ok_or_else(|| unknown("M71 assignment binding"))?;
+            (
+                admission.authorization.clone(),
+                admission.invocation.clone(),
+                admission.definition_hash.clone(),
+                admission.principal.clone(),
+                admission.event.as_ref().map(|event| event.actor.kind),
+                admission
+                    .event
+                    .as_ref()
+                    .and_then(|event| event.payload["producer"].as_str())
+                    .ok_or_else(|| unknown("M71 admission producer"))?
+                    .to_owned(),
+                admission.issuer.clone(),
+                assignment,
+                admission.evidence.clone(),
+                admission
+                    .event
+                    .clone()
+                    .ok_or_else(|| unknown("M71 E284 original"))?,
+                current.revision,
+            )
+        };
+        let current_assignment = self
+            .readback
+            .current_assignment(&assignment)
+            .ok_or_else(|| unknown("Board M12 current assignment readback"))?;
+        if current_assignment != assignment {
+            return Err(unknown("Board M12 assignment mismatch"));
+        }
+        let actor = actor.ok_or_else(|| unknown("M71 admission actor"))?;
+        let original = Request {
+            run: run.to_owned(),
+            key: key.to_owned(),
+            revision,
+            gate: None,
+            command: Command::Read,
+        };
+        let cut = Cut {
+            root: self.store.root().to_owned(),
+            authorization,
+            cause: Proof {
+                authority: "M71".into(),
+                reference: event.id.clone(),
+            },
+            original,
+            invocation,
+            definition_hash,
+            principal,
+            actor,
+            role,
+            issuer,
+            assignment: Some(assignment.clone()),
+            current_assignment: Some(assignment.clone()),
+            consumer: Some(Consumer::Board(assignment)),
+            contracts: BTreeMap::from([
+                (
+                    "M71".into(),
+                    (selection::CONTRACT.into(), selection::COMMON.into()),
+                ),
+                (
+                    "M72".into(),
+                    (selection::CONTRACT.into(), selection::COMMON.into()),
+                ),
+            ]),
+            facts: evidence,
+            permitted: Some(true),
+            read: true,
+            read_token: false,
+            human: None,
+            presentation: None,
+            automatic: None,
+            capability: None,
+            cleared: None,
+            delegate_for: None,
+            custody: None,
+            verdicts: BTreeMap::new(),
+            clock: None,
+            wait: None,
+        };
+        Ok(Box::new(BoardAssignmentFence { cut }))
+    }
 }
 
 fn io(e: io::Error) -> CoreError {

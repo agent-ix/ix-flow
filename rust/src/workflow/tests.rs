@@ -9,6 +9,14 @@ use selection::{Binding, Eligibility};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+struct StaticM12AssignmentReadback(Option<Assignment>);
+
+impl M12AssignmentReadback for StaticM12AssignmentReadback {
+    fn current_assignment(&self, _admitted: &Assignment) -> Option<Assignment> {
+        self.0.clone()
+    }
+}
+
 mod accounting;
 mod boundaries;
 mod oracle;
@@ -1871,6 +1879,101 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
     assert!(missing.is_err());
     assert!(!visited);
     assert!(!missing_root.exists());
+}
+
+#[trace("FR-026-AC-8")]
+#[test]
+fn production_runner_composes_m12_assignment_readback_for_m71_originals() {
+    let mut s = Scenario::new();
+    let assignment = Assignment {
+        role: ("reviewer".into(), "v1".into()),
+        task: ("task".into(), "v1".into()),
+        case: ("task".into(), "case-1".into(), "v3".into()),
+        assignment: ("assigned".into(), 7),
+    };
+    let mut admission = s.offer(Command::Create, "run_owner");
+    admission.assignment = Some(assignment.clone());
+    admission.current_assignment = Some(assignment.clone());
+    let admission_request = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &admission_request, Some(&s.pin)).unwrap();
+    let proof = qualified_proof(&admitted.events[0].id);
+    let before = std::fs::read(s.dir.path().join("governed.json")).unwrap();
+
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), s.dir.path())
+        .with_m12_assignment_readback(Box::new(StaticM12AssignmentReadback(Some(
+            assignment.clone(),
+        ))));
+    let (cut, receipt) = runner
+        .with_m71_original_readback(&proof, &(), |cut, receipt, _| {
+            (cut.clone(), receipt.clone())
+        })
+        .unwrap();
+    assert!(matches!(
+        cut.consumer,
+        Consumer::Board(ref current) if current == &assignment
+    ));
+    assert_eq!(cut.assignment, assignment);
+    assert!(!cut.read_token);
+    assert_eq!(receipt.id, admitted.events[0].id);
+    assert_eq!(
+        std::fs::read(s.dir.path().join("governed.json")).unwrap(),
+        before
+    );
+}
+
+#[trace("FR-026-AC-8")]
+#[test]
+fn production_runner_refuses_when_board_m12_assignment_readback_is_unavailable() {
+    let mut s = Scenario::new();
+    let assignment = Assignment {
+        role: ("reviewer".into(), "v1".into()),
+        task: ("task".into(), "v1".into()),
+        case: ("task".into(), "case-1".into(), "v3".into()),
+        assignment: ("assigned".into(), 7),
+    };
+    let mut admission = s.offer(Command::Create, "run_owner");
+    admission.assignment = Some(assignment.clone());
+    admission.current_assignment = Some(assignment);
+    let admission_request = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &admission_request, Some(&s.pin)).unwrap();
+    let proof = qualified_proof(&admitted.events[0].id);
+
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), s.dir.path())
+        .with_m12_assignment_readback(Box::new(StaticM12AssignmentReadback(None)));
+    let refused = runner
+        .with_m71_original_readback(&proof, &(), |_, _, _| ())
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::EvidenceUnknown);
+}
+
+#[trace("FR-026-AC-8")]
+#[test]
+fn production_runner_refuses_a_changed_board_m12_assignment() {
+    let mut s = Scenario::new();
+    let assignment = Assignment {
+        role: ("reviewer".into(), "v1".into()),
+        task: ("task".into(), "v1".into()),
+        case: ("task".into(), "case-1".into(), "v3".into()),
+        assignment: ("assigned".into(), 7),
+    };
+    let mut admission = s.offer(Command::Create, "run_owner");
+    admission.assignment = Some(assignment.clone());
+    admission.current_assignment = Some(assignment.clone());
+    let admission_request = admission.original.clone();
+    s.lab.register(admission, BEFORE);
+    let admitted = execute(&s.store(), &s.lab, &admission_request, Some(&s.pin)).unwrap();
+    let proof = qualified_proof(&admitted.events[0].id);
+    let mut changed = assignment;
+    changed.assignment.1 += 1;
+
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), s.dir.path())
+        .with_m12_assignment_readback(Box::new(StaticM12AssignmentReadback(Some(changed))));
+    let refused = runner
+        .with_m71_original_readback(&proof, &(), |_, _, _| ())
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::EvidenceUnknown);
 }
 
 #[trace("FR-026-AC-6", "FR-026-AC-8")]

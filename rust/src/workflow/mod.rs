@@ -14,6 +14,7 @@ mod receipt;
 mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
+pub(crate) use ledger::BoardAssignmentAuthority;
 pub use ledger::Reply;
 pub(crate) use ledger::{
     assurance_readback, check_local, execute, m71_duty_readback, m71_original_readback,
@@ -301,6 +302,21 @@ pub struct Assignment {
     pub case: (String, String, String),
     /// Current assignment and ownership epoch.
     pub assignment: (String, u64),
+}
+
+/// Owner callback for the current Board M12 assignment readback.
+///
+/// The host adapter must call Board's `plan::assign::protected_readback` for
+/// this exact admitted assignment and map its `CaseAuthorityCut` fields to
+/// this existing type: role and task use each declaration subject's
+/// `issued_id` and revision; case uses the case-kind declaration `issued_id`,
+/// the case `issued_id`, and `pre_revision`; assignment uses the assignment
+/// subject `issued_id` and a checked numeric `assignment_epoch`. It must
+/// return `None` on any unreadable, stale, ambiguous, malformed, or refused
+/// Board result; `None` never means that an assignment is absent.
+pub trait M12AssignmentReadback {
+    /// Read and map the current Board assignment for this exact M71 binding.
+    fn current_assignment(&self, admitted: &Assignment) -> Option<Assignment>;
 }
 
 /// External consumers receive scoped readback only. The owner binds the
