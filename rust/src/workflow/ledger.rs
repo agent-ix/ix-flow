@@ -861,6 +861,215 @@ pub(crate) fn assurance_readback<Q, T>(
     result.ok_or_else(|| unknown("assurance readback callback"))
 }
 
+/// Read the persisted M71 E284 original selected by an exact Flow EventId.
+/// The owner resolves the record before invoking the authenticated M29 owner,
+/// then keeps both the owner fence and ledger lock through the visitor.
+#[implements("FR-026-AC-6", "FR-026-AC-8")]
+pub(crate) fn m71_original_readback<Q, T>(
+    store: &Store,
+    authority: &dyn Authority,
+    proof: &Proof,
+    query: &Q,
+    visit: impl FnOnce(&M71OriginalReadCut, &M71OriginalReceipt, &Q) -> T,
+) -> Result<T> {
+    if proof.authority != "ix-flow" || proof.reference.trim().is_empty() {
+        return Err(unknown("M71 admission identity"));
+    }
+    if !store.root().is_absolute()
+        || store.root().is_symlink()
+        || (store.root().try_exists().map_err(io)?
+            && fs::canonicalize(store.root()).map_err(io)? != store.root())
+    {
+        return Err(unknown("owner state directory"));
+    }
+    let (read_request, admission_request) = {
+        let ledger = Ledger::open(store.root(), &synchronize)?;
+        let admission = m71_admission_record(&ledger, proof)?;
+        let current = ledger
+            .current(&admission.request.run)
+            .ok_or_else(|| unknown("M71 workflow run"))?;
+        (
+            Request {
+                run: current.id.clone(),
+                key: admission.request.key.clone(),
+                revision: current.revision,
+                gate: None,
+                command: Command::Read,
+            },
+            admission.request.clone(),
+        )
+    };
+
+    let fence = authority.acquire(&read_request.run, &read_request.key)?;
+    let cut = fence.cut();
+    validate_scope(&read_request, cut, None)?;
+    let assignment = match cut.consumer.as_ref() {
+        Some(Consumer::Board(assignment)) if !cut.read_token => assignment,
+        _ => return Err(unknown("M29 observation scope")),
+    };
+    provenance(&read_request, &cut.issuer, &cut.authorization, &cut.cause)?;
+    if cut.assignment.as_ref() != Some(assignment)
+        || cut.current_assignment.as_ref() != Some(assignment)
+        || cut.original != read_request
+        || !cut.read
+        || cut.invocation.trim().is_empty()
+        || cut.definition_hash.trim().is_empty()
+    {
+        return Err(unknown("M29 original request"));
+    }
+    if !cut.root.is_absolute()
+        || store.root() != cut.root
+        || (cut.root.try_exists().map_err(io)?
+            && fs::canonicalize(&cut.root).map_err(io)? != cut.root)
+    {
+        return Err(unknown("owner state directory"));
+    }
+    if store
+        .instance_path(&read_request.run)
+        .try_exists()
+        .map_err(io)?
+    {
+        return Err(unknown("store identity"));
+    }
+
+    let _lock = store.lock()?;
+    let ledger = Ledger::open(store.root(), &synchronize)?;
+    let admission = m71_admission_record(&ledger, proof)?;
+    let current = ledger
+        .current(&read_request.run)
+        .ok_or_else(|| unknown("M71 workflow run"))?;
+    let event = admission
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("M71 E284 original"))?;
+    if admission.request != admission_request
+        || admission.request.run != read_request.run
+        || admission.request.key != read_request.key
+        || admission.assignment.as_ref() != Some(assignment)
+        || admission.invocation != cut.invocation
+        || admission.definition_hash != cut.definition_hash
+        || current.invocation != cut.invocation
+        || current.definition != cut.definition_hash
+        || current.assignment.as_ref() != Some(assignment)
+        || current.revision != read_request.revision
+    {
+        return Err(unknown("M29 admission binding"));
+    }
+    let receipt = m71_original_receipt(admission, event)?;
+    Ok(visit(
+        &M71OriginalReadCut {
+            original: read_request,
+            admission_request,
+            authorization: cut.authorization.clone(),
+            cause: cut.cause.clone(),
+            invocation: cut.invocation.clone(),
+            definition_hash: cut.definition_hash.clone(),
+            principal: cut.principal.clone(),
+            actor: cut.actor.clone(),
+            role: cut.role.clone(),
+            issuer: cut.issuer.clone(),
+            assignment: assignment.clone(),
+            current_assignment: assignment.clone(),
+            consumer: Consumer::Board(assignment.clone()),
+            read: true,
+            read_token: false,
+        },
+        &receipt,
+        query,
+    ))
+}
+
+fn m71_admission_record<'a>(ledger: &'a Ledger, proof: &Proof) -> Result<&'a Record> {
+    let mut records = ledger.records.iter().filter(|record| {
+        record.row == "M71-admission"
+            && record.event.as_ref().is_some_and(|event| {
+                event.id == proof.reference
+                    && event.payload["event_kind"] == "E284"
+                    && event.payload["event_id"]["kind"] == "event"
+                    && event.payload["event_id"]["issuer"] == proof.authority
+                    && event.payload["event_id"]["issued_id"] == proof.reference
+            })
+    });
+    let record = records.next().ok_or_else(|| unknown("M71 E284 original"))?;
+    if records.next().is_some() || !matches!(record.request.command, Command::Create) {
+        return Err(unknown("ambiguous M71 E284 original"));
+    }
+    Ok(record)
+}
+
+#[implements("FR-026-AC-6")]
+fn m71_original_receipt(record: &Record, event: &Event) -> Result<M71OriginalReceipt> {
+    let wire = &event.payload;
+    let issued = |value: &Value, kind: &str, issuer: &str| {
+        value["kind"] == kind && value["issuer"] == issuer
+    };
+    let subject = &wire["subject_id"];
+    let run_identity = &wire["payload"]["run_identity"];
+    let definition = &wire["payload"]["definition"];
+    let effect_intent = &wire["effect_intent_id"];
+    let case_revision = &wire["case_revision"];
+    let assignment_epoch = &wire["assignment_epoch"];
+    let assignment = record
+        .assignment
+        .as_ref()
+        .ok_or_else(|| unknown("M71 E284 assignment"))?;
+    let revision = wire["subject_revision"]["value"]
+        .as_u64()
+        .ok_or_else(|| unknown("M71 E284 subject revision"))?;
+    let subject_id = subject["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("M71 E284 run identity"))?;
+    let definition_id = definition["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("M71 E284 definition"))?;
+    let invocation = effect_intent["issued_id"]
+        .as_str()
+        .ok_or_else(|| unknown("M71 E284 invocation"))?;
+    if wire["event_kind"] != "E284"
+        || wire["schema_version"] != "1"
+        || wire["event_id"]["kind"] != "event"
+        || wire["event_id"]["issuer"] != "ix-flow"
+        || wire["event_id"]["issued_id"] != event.id
+        || event.kind != "workflow.created"
+        || wire["subject_kind"] != "workflow_run"
+        || !issued(subject, "workflow_run", "ix-flow")
+        || subject_id != record.request.run
+        || !issued(run_identity, "workflow_run", "ix-flow")
+        || run_identity["issued_id"] != subject_id
+        || revision != 0
+        || !issued(definition, "definition", "ix-flow")
+        || definition_id != record.definition_hash
+        || !issued(effect_intent, "effect_intent", "Board")
+        || invocation != record.invocation
+        || wire["correlation_id"] != record.invocation
+        || !issued(case_revision, "case_revision", "Board")
+        || case_revision["issued_id"] != assignment.case.2
+        || assignment_epoch["value"] != assignment.assignment.1
+        || record.original != event.id
+    {
+        return Err(unknown("M71 E284 receipt binding"));
+    }
+    Ok(M71OriginalReceipt {
+        id: event.id.clone(),
+        kind: event.kind.clone(),
+        issuer: wire["event_id"]["issuer"].as_str().unwrap().to_owned(),
+        event_kind: "E284".into(),
+        schema_version: wire["schema_version"].as_str().unwrap().to_owned(),
+        hash: event.hash.clone(),
+        subject_id: subject_id.to_owned(),
+        subject_revision: revision,
+        case_revision: assignment.case.2.clone(),
+        assignment_epoch: assignment.assignment.1,
+        correlation_id: record.invocation.clone(),
+        effect_intent_kind: effect_intent["kind"].as_str().unwrap().to_owned(),
+        effect_intent_issuer: effect_intent["issuer"].as_str().unwrap().to_owned(),
+        effect_intent_id: invocation.to_owned(),
+        definition_id: definition_id.to_owned(),
+        definition_hash: record.definition_hash.clone(),
+        canonical_bytes: crate::json::canonical(wire).into_bytes(),
+    })
+}
+
 /// Read exact qualification originals while retaining the Flow owner fence
 /// through the caller's M76 observation. The visitor receives no event payload
 /// or gate token.
