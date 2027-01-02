@@ -16,7 +16,8 @@ mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
 pub use ledger::Reply;
 pub(crate) use ledger::{
-    assurance_readback, check_local, execute, m71_original_readback, qualification_readback,
+    assurance_readback, check_local, execute, m71_duty_readback, m71_original_readback,
+    qualification_readback,
 };
 pub(crate) use run::edge;
 
@@ -495,6 +496,9 @@ pub struct AssuranceEvent {
     pub subject_id: String,
     /// Persisted subject revision.
     pub subject_revision: u64,
+    /// Exact E284 admission original for the same protected run, definition,
+    /// invocation and current M71 owner record.
+    pub admission: M71OriginalReceipt,
 }
 
 /// Token-free authenticated M29 owner cut for reading an immutable M71
@@ -533,6 +537,45 @@ pub struct M71OriginalReadCut {
     pub read_token: bool,
 }
 
+/// Token-free authenticated M68 duty cut for an immutable M71 E284 read.
+/// The caller supplies only the exact E284 proof; Flow derives the run/key
+/// and requires the owner-authenticated `Consumer::Duty` invocation to match.
+#[derive(Debug, Clone)]
+pub struct M71DutyReadCut {
+    /// Authenticated read request resolved from the persisted E284 original.
+    pub original: Request,
+    /// Exact M71 admission request that created the run.
+    pub admission_request: Request,
+    /// Owner-authenticated grant and original M68 request occurrence.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this read.
+    pub cause: Proof,
+    /// Invocation bound by the M71 admission and M68 duty consumer.
+    pub invocation: String,
+    /// Exact workflow definition hash bound by the owner.
+    pub definition_hash: String,
+    /// Authenticated principal and actor.
+    pub principal: String,
+    /// Authenticated actor type.
+    pub actor: crate::event::ActorKind,
+    /// Applicable workflow role.
+    pub role: String,
+    /// Issuer of this owner read.
+    pub issuer: String,
+    /// Original assignment, when this duty selected an assignment-backed run.
+    pub assignment: Option<Assignment>,
+    /// Independently checked current assignment.
+    pub current_assignment: Option<Assignment>,
+    /// Authenticated initiating M68 duty identity from Consumer::Duty.
+    pub duty: String,
+    /// Consumer marker, always the owner-authenticated M68 duty.
+    pub consumer: Consumer,
+    /// Whether the owner allows this read; always true for this callback.
+    pub read: bool,
+    /// Whether sensitive gate references may be read; always false here.
+    pub read_token: bool,
+}
+
 /// Immutable, canonical projection of the persisted M71 E284 original.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct M71OriginalReceipt {
@@ -552,10 +595,10 @@ pub struct M71OriginalReceipt {
     pub subject_id: String,
     /// Workflow run subject revision.
     pub subject_revision: u64,
-    /// Board case revision bound by the original admission.
-    pub case_revision: String,
-    /// Board assignment epoch bound by the original admission.
-    pub assignment_epoch: u64,
+    /// Board case revision bound by the original admission, when assigned.
+    pub case_revision: Option<String>,
+    /// Board assignment epoch bound by the original admission, when assigned.
+    pub assignment_epoch: Option<u64>,
     /// M71 invocation correlation identity.
     pub correlation_id: String,
     /// Exact effect intent kind.

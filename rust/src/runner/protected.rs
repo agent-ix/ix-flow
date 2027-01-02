@@ -91,6 +91,26 @@ impl Runner {
         workflow::m71_original_readback(store, authority, proof, query, visit)
     }
 
+    /// Visit the immutable M71 E284 original selected by an exact Flow proof
+    /// under an authenticated initiating M68 duty consumer.
+    #[implements("FR-026-AC-8")]
+    pub fn with_m71_duty_readback<Q, T>(
+        &self,
+        proof: &workflow::Proof,
+        query: &Q,
+        visit: impl FnOnce(&workflow::M71DutyReadCut, &workflow::M71OriginalReceipt, &Q) -> T,
+    ) -> Result<T> {
+        let authority = self
+            .authority
+            .as_deref()
+            .ok_or_else(|| workflow::unknown("owner fence"))?;
+        let store = self
+            .protected_store
+            .as_ref()
+            .ok_or_else(|| workflow::unknown("protected store"))?;
+        workflow::m71_duty_readback(store, authority, proof, query, visit)
+    }
+
     /// Submit an explicit internal, control or gate request. No operation
     /// falls back to a local write when owner evidence is unavailable.
     #[implements("FR-026-AC-8")]
