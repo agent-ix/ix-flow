@@ -2196,6 +2196,15 @@ fn transact_inner(
     {
         return Err(unknown("assurance observation scope"));
     }
+    if expected_decision.is_some()
+        && (current.is_none_or(|run| run.revision != q.revision) || c.original != *q)
+    {
+        return Err(CoreError::new(
+            ErrorCode::StateVersionMismatch,
+            "assurance read revision changed",
+            json!({"requested_revision":q.revision,"current_revision":current.map(|run|run.revision)}),
+        ));
+    }
     if expected_qualification.is_some()
         && (!matches!(c.consumer.as_ref(), Some(Consumer::Qualification)) || c.read_token)
     {

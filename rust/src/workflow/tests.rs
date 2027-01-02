@@ -1694,9 +1694,17 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
     wrong_key.original.key = "another-key".into();
     let mut wrong_consumer = owner_read.clone();
     wrong_consumer.consumer = None;
+    let mut wrong_revision = owner_read.clone();
+    wrong_revision.original.revision += 1;
     let mut token_read = owner_read.clone();
     token_read.read_token = true;
-    for wrong_cut in [wrong_run, wrong_key, wrong_consumer, token_read] {
+    for wrong_cut in [
+        wrong_run,
+        wrong_key,
+        wrong_consumer,
+        wrong_revision,
+        token_read,
+    ] {
         let authority = Lab::default();
         authority.register(wrong_cut, BEFORE);
         let wrong_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
@@ -1865,7 +1873,7 @@ fn m71_original_readback_returns_the_exact_admission_under_board_fence() {
     assert!(!missing_root.exists());
 }
 
-#[trace("FR-026-AC-6", "FR-026-AC-8", "SWM-2132")]
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
 #[test]
 fn m71_duty_readback_returns_original_admission_under_duty_fence() {
     let mut s = Scenario::new();
