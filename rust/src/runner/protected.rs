@@ -28,23 +28,6 @@ impl Runner {
         self
     }
 
-    /// Compose the production M71-backed M70 assurance authority. Flow
-    /// resolves the persisted E284 admission and current E287/E288 before
-    /// acquiring the M70 owner's enrollment fence. Missing enrollment refuses.
-    #[implements("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
-    pub fn with_m70_assurance_enrollment(
-        mut self,
-        enrollment: Box<dyn workflow::M70AssuranceEnrollment>,
-    ) -> Self {
-        if let Some(store) = self.protected_store.as_ref() {
-            self.authority = Some(Box::new(workflow::M71AssuranceAuthority::new(
-                store.clone(),
-                enrollment,
-            )));
-        }
-        self
-    }
-
     /// Supply original operation coordinates to the next Runner call.
     #[implements("FR-026-AC-8")]
     pub fn with_request(mut self, key: String, revision: u64, gate: Option<Compare>) -> Self {
@@ -55,12 +38,15 @@ impl Runner {
     /// Visit the exact M72 gate named by the authenticated M70 observation
     /// source. `gate_proof` comes from `Observation::Source` and is distinct
     /// from the M70 locator original carried opaquely in `query`. Flow resolves
-    /// the M71 admission and read requests from its ledger before visiting.
+    /// the M71 admission and read request, then calls the M70 enrollment owner
+    /// with that exact request and unchanged query. Both owner fences remain
+    /// held through the visitor.
     #[implements("FR-026-AC-8")]
     pub fn with_assurance_readback<Q, T>(
         &self,
         gate_proof: &workflow::Proof,
         query: &Q,
+        enrollment: &dyn workflow::M70AssuranceEnrollment<Q>,
         visit: impl FnOnce(
             &workflow::AssuranceReadCut,
             &workflow::Reply,
@@ -68,15 +54,11 @@ impl Runner {
             &workflow::AssuranceEvent,
         ) -> T,
     ) -> Result<T> {
-        let authority = self
-            .authority
-            .as_deref()
-            .ok_or_else(|| workflow::unknown("owner fence"))?;
         let store = self
             .protected_store
             .as_ref()
             .ok_or_else(|| workflow::unknown("protected store"))?;
-        workflow::assurance_readback(store, authority, gate_proof, query, visit)
+        workflow::assurance_readback(store, gate_proof, query, enrollment, visit)
     }
 
     /// Visit exact Flow originals for M76 qualification while keeping the

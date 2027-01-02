@@ -131,21 +131,41 @@ impl Authority for BoardAssignmentAuthority {
 /// E287/E288 from its protected ledger, then asks the M70 owner for its held
 /// enrollment fence. The final M71 current-record check runs again while that
 /// fence is held.
-pub(crate) struct M71AssuranceAuthority {
+pub(crate) struct M71AssuranceAuthority<'a, Q> {
     store: Store,
-    enrollment: Box<dyn M70AssuranceEnrollment>,
+    enrollment: &'a dyn M70AssuranceEnrollment<Q>,
+    query: &'a Q,
 }
 
-impl M71AssuranceAuthority {
-    pub(crate) fn new(store: Store, enrollment: Box<dyn M70AssuranceEnrollment>) -> Self {
-        Self { store, enrollment }
+struct M71AssuranceFence<'a> {
+    cut: Cut,
+    enrollment: Box<dyn Fence + 'a>,
+}
+
+impl Fence for M71AssuranceFence<'_> {
+    fn cut(&self) -> &Cut {
+        &self.cut
+    }
+
+    fn now(&self) -> Result<String> {
+        self.enrollment.now()
     }
 }
 
-impl Authority for M71AssuranceAuthority {
+impl<'a, Q> M71AssuranceAuthority<'a, Q> {
+    fn new(store: Store, enrollment: &'a dyn M70AssuranceEnrollment<Q>, query: &'a Q) -> Self {
+        Self {
+            store,
+            enrollment,
+            query,
+        }
+    }
+}
+
+impl<Q> Authority for M71AssuranceAuthority<'_, Q> {
     #[implements("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
     fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
-        let (request, admission, gate) = {
+        let (request, admission, gate, assignment) = {
             let _lock = self.store.lock()?;
             let ledger = Ledger::open(self.store.root(), &synchronize)?;
             let current = ledger
@@ -202,6 +222,7 @@ impl Authority for M71AssuranceAuthority {
                 },
                 receipt,
                 gate,
+                current.assignment.clone(),
             )
         };
         if request.key.trim().is_empty() {
@@ -209,22 +230,71 @@ impl Authority for M71AssuranceAuthority {
         }
         let fence = self
             .enrollment
-            .acquire_current_enrollment(run, key, &admission, &gate)
+            .acquire_current_enrollment(&request, &admission, &gate, self.query)
             .ok_or_else(|| unknown("M70 current enrollment"))?;
-        let cut = fence.cut();
-        if cut.original != request
-            || cut.root != *self.store.root()
-            || !cut.read
-            || cut.read_token
-            || !matches!(cut.consumer.as_ref(), Some(Consumer::Assurance))
-            || cut.invocation != admission.correlation_id
-            || cut.definition_hash != admission.definition_hash
-            || cut.assignment != cut.current_assignment
+        let owner_cut = fence.cut();
+        if owner_cut.root != *self.store.root()
+            || owner_cut.original != request
+            || !owner_cut.read
+            || owner_cut.read_token
+            || !matches!(owner_cut.consumer.as_ref(), Some(Consumer::Assurance))
+            || owner_cut.invocation != admission.correlation_id
+            || owner_cut.definition_hash != admission.definition_hash
+            || owner_cut
+                .assignment
+                .as_ref()
+                .is_some_and(|owner_assignment| Some(owner_assignment) != assignment.as_ref())
+            || owner_cut
+                .current_assignment
+                .as_ref()
+                .is_some_and(|owner_assignment| Some(owner_assignment) != assignment.as_ref())
         {
             return Err(unknown("M70 assurance read scope"));
         }
-        provenance(&request, &cut.issuer, &cut.authorization, &cut.cause)?;
-        Ok(fence)
+        let cause = Proof {
+            authority: "M71".into(),
+            reference: admission.id.clone(),
+        };
+        provenance(
+            &request,
+            &owner_cut.issuer,
+            &owner_cut.authorization,
+            &cause,
+        )?;
+        let cut = Cut {
+            root: self.store.root().to_owned(),
+            authorization: owner_cut.authorization.clone(),
+            cause,
+            original: request,
+            invocation: admission.correlation_id.clone(),
+            definition_hash: admission.definition_hash.clone(),
+            principal: owner_cut.principal.clone(),
+            actor: owner_cut.actor,
+            role: owner_cut.role.clone(),
+            issuer: owner_cut.issuer.clone(),
+            assignment: assignment.clone(),
+            current_assignment: assignment,
+            consumer: Some(Consumer::Assurance),
+            contracts: owner_cut.contracts.clone(),
+            facts: owner_cut.facts.clone(),
+            permitted: Some(true),
+            read: true,
+            read_token: false,
+            human: None,
+            presentation: None,
+            automatic: None,
+            capability: None,
+            cleared: None,
+            delegate_for: None,
+            custody: None,
+            verdicts: BTreeMap::new(),
+            clock: None,
+            wait: None,
+        };
+        Ok(Box::new(M71AssuranceFence {
+            cut,
+            enrollment: fence,
+        }))
     }
 }
 
@@ -1026,9 +1096,9 @@ pub(crate) fn execute(
 /// while keeping the owner fence held through the caller's observation.
 pub(crate) fn assurance_readback<Q, T>(
     store: &Store,
-    authority: &dyn Authority,
     gate_proof: &Proof,
     query: &Q,
+    enrollment: &dyn M70AssuranceEnrollment<Q>,
     visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q, &AssuranceEvent) -> T,
 ) -> Result<T> {
     let located = locate_decision(store, gate_proof, &synchronize)?;
@@ -1037,6 +1107,7 @@ pub(crate) fn assurance_readback<Q, T>(
     let decision = located.decision;
     let mut result = None;
     let mut visit = Some(visit);
+    let authority = M71AssuranceAuthority::new(store.clone(), enrollment, query);
     let mut observe = |cut: &Cut, reply: &Reply, _decision: &Proof| {
         if let Some(visit) = visit.take() {
             let safe_cut = AssuranceReadCut::from_owner(cut, admission_request.clone());
@@ -1045,7 +1116,7 @@ pub(crate) fn assurance_readback<Q, T>(
     };
     transact_inner(
         store,
-        authority,
+        &authority,
         &request,
         None,
         &synchronize,

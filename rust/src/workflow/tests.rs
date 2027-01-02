@@ -831,28 +831,96 @@ impl M12AssignmentReadback for Lab {
         Some(fence)
     }
 }
-impl M70AssuranceEnrollment for Lab {
+impl<Q> M70AssuranceEnrollment<Q> for Lab {
     fn acquire_current_enrollment<'a>(
         &'a self,
-        run: &str,
-        key: &str,
+        request: &Request,
         admission: &M71OriginalReceipt,
         gate: &Proof,
+        _query: &Q,
     ) -> Option<Box<dyn Fence + 'a>> {
-        if admission.subject_id != run
+        if admission.subject_id != request.run
             || admission.event_kind != "E284"
             || gate.authority != "ix-flow"
             || gate.reference.trim().is_empty()
         {
             return None;
         }
-        let fence = self.acquire(run, key).ok()?;
+        let fence = self.acquire(&request.run, &request.key).ok()?;
         let cut = fence.cut();
-        (cut.original.command == Command::Read
+        (cut.original == *request
             && cut.read
             && !cut.read_token
+            && cut.invocation == admission.correlation_id
+            && cut.definition_hash == admission.definition_hash
             && matches!(cut.consumer.as_ref(), Some(Consumer::Assurance)))
         .then_some(fence)
+    }
+}
+
+struct QueryCheckingM70<'a, Q> {
+    lab: &'a Lab,
+    expected: &'a Q,
+    seen: &'a std::cell::Cell<bool>,
+}
+
+impl<Q: PartialEq> M70AssuranceEnrollment<Q> for QueryCheckingM70<'_, Q> {
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        request: &Request,
+        admission: &M71OriginalReceipt,
+        gate: &Proof,
+        query: &Q,
+    ) -> Option<Box<dyn Fence + 'a>> {
+        if query != self.expected {
+            return None;
+        }
+        self.seen.set(true);
+        M70AssuranceEnrollment::<Q>::acquire_current_enrollment(
+            self.lab, request, admission, gate, query,
+        )
+    }
+}
+
+struct UnavailableM70AssuranceEnrollment;
+
+impl<Q> M70AssuranceEnrollment<Q> for UnavailableM70AssuranceEnrollment {
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        _request: &Request,
+        _admission: &M71OriginalReceipt,
+        _gate: &Proof,
+        _query: &Q,
+    ) -> Option<Box<dyn Fence + 'a>> {
+        None
+    }
+}
+
+struct MutateDuringM70Enrollment {
+    lab: Lab,
+    root: std::path::PathBuf,
+    pending: Mutex<Option<Cut>>,
+    after_mutation: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl<Q> M70AssuranceEnrollment<Q> for MutateDuringM70Enrollment {
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        request: &Request,
+        admission: &M71OriginalReceipt,
+        gate: &Proof,
+        query: &Q,
+    ) -> Option<Box<dyn Fence + 'a>> {
+        if let Some(cut) = self.pending.lock().unwrap().take() {
+            let command = cut.original.clone();
+            self.lab.register(cut, BEFORE);
+            execute(&Store::new(self.root.clone()), &self.lab, &command, None).ok()?;
+            *self.after_mutation.lock().unwrap() =
+                std::fs::read(self.root.join("governed.json")).ok();
+        }
+        M70AssuranceEnrollment::<Q>::acquire_current_enrollment(
+            &self.lab, request, admission, gate, query,
+        )
     }
 }
 
@@ -1742,9 +1810,10 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
             reference: String::new(),
         },
     ] {
-        let rejected = runner.with_assurance_readback(&bad_original, &query, |_, _, _, _| {
-            visited = true;
-        });
+        let rejected =
+            runner.with_assurance_readback(&bad_original, &query, &s.lab, |_, _, _, _| {
+                visited = true
+            });
         assert!(rejected.is_err());
         assert!(!visited);
     }
@@ -1769,15 +1838,16 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         let authority = Lab::default();
         authority.register(wrong_cut, BEFORE);
         let wrong_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
-            .with_authority(Box::new(authority));
-        let rejected = wrong_runner.with_assurance_readback(&original, &query, |_, _, _, _| {
-            visited = true;
-        });
+            .with_authority(Box::new(authority.clone()));
+        let rejected =
+            wrong_runner.with_assurance_readback(&original, &query, &authority, |_, _, _, _| {
+                visited = true
+            });
         assert!(rejected.is_err());
         assert!(!visited);
     }
     let observed = runner
-        .with_assurance_readback(&original, &query, |cut, reply, query, event| {
+        .with_assurance_readback(&original, &query, &s.lab, |cut, reply, query, event| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(cut.original, request);
@@ -1810,17 +1880,31 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         })
         .unwrap();
     assert_eq!(observed.0, s.revision);
-    let m70_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
-        .with_m70_assurance_enrollment(Box::new(s.lab.clone()));
-    let owner_observed = m70_runner
-        .with_assurance_readback(&original, &query, |cut, _, _, event| {
+    let query_seen = std::cell::Cell::new(false);
+    let m70 = QueryCheckingM70 {
+        lab: &s.lab,
+        expected: &query,
+        seen: &query_seen,
+    };
+    let owner_observed = runner
+        .with_assurance_readback(&original, &query, &m70, |cut, _, _, event| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(event.id, original.reference);
             event.admission.id.clone()
         })
         .unwrap();
+    assert!(query_seen.get());
     assert_eq!(owner_observed, observed.1);
+    let mut missing_enrollment_visited = false;
+    let missing_enrollment = runner.with_assurance_readback(
+        &original,
+        &query,
+        &UnavailableM70AssuranceEnrollment,
+        |_, _, _, _| missing_enrollment_visited = true,
+    );
+    assert!(missing_enrollment.is_err());
+    assert!(!missing_enrollment_visited);
     assert_eq!(std::fs::read(ledger_path).unwrap(), before);
 }
 
@@ -1851,10 +1935,9 @@ fn production_m70_authority_reads_the_current_automatic_decision() {
     read.read_token = false;
     read.presentation = None;
     s.lab.register(read, BEFORE);
-    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
-        .with_m70_assurance_enrollment(Box::new(s.lab.clone()));
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."));
     let observed = runner
-        .with_assurance_readback(&gate, &(), |cut, reply, _, event| {
+        .with_assurance_readback(&gate, &(), &s.lab, |cut, reply, _, event| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(event.event_kind, "E288");
@@ -1864,6 +1947,66 @@ fn production_m70_authority_reads_the_current_automatic_decision() {
         })
         .unwrap();
     assert_eq!(observed, gate.reference);
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn production_m70_authority_refuses_missing_owner_and_revision_change() {
+    let mut s = Scenario::new();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let decision = s.step(Command::Decide, "gate_owner");
+    let gate = Proof {
+        authority: "ix-flow".into(),
+        reference: decision.events[0].id.clone(),
+    };
+    let gate_key = format!("request/{}", s.sequence);
+    let mut read = s.offer(Command::Read, "assurance_reader");
+    read.original.key = gate_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Assurance);
+    read.read_token = false;
+    read.presentation = None;
+    let request = read.original.clone();
+    s.lab.register(read, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."));
+    let before = std::fs::read(s.dir.path().join("governed.json")).unwrap();
+
+    let mut visited = false;
+    let missing = runner.with_assurance_readback(
+        &gate,
+        &(),
+        &UnavailableM70AssuranceEnrollment,
+        |_, _, _, _| visited = true,
+    );
+    assert!(missing.is_err());
+    assert!(!visited);
+
+    let mut changed = s.offer(Command::Recover, "run_owner");
+    changed.original.revision = request.revision;
+    let authority = MutateDuringM70Enrollment {
+        lab: s.lab.clone(),
+        root: s.dir.path().to_owned(),
+        pending: Mutex::new(Some(changed)),
+        after_mutation: Arc::new(Mutex::new(None)),
+    };
+    let refused =
+        runner.with_assurance_readback(&gate, &(), &authority, |_, _, _, _| visited = true);
+    assert!(refused.is_err());
+    assert!(!visited);
+    let after_mutation = authority.after_mutation.lock().unwrap().clone().unwrap();
+    assert_ne!(after_mutation, before);
+    assert_eq!(
+        std::fs::read(s.dir.path().join("governed.json")).unwrap(),
+        after_mutation
+    );
 }
 
 #[trace("FR-026-AC-6", "FR-026-AC-8")]
