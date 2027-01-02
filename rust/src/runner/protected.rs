@@ -19,28 +19,23 @@ impl Runner {
     }
 
     /// Visit an exact M72 workflow decision under the authenticated M70 read
-    /// fence. Flow resolves the run and gate from its own ledger, then passes
-    /// the typed M70 coordinates and verified receipt before releasing the
-    /// owner fence.
+    /// fence. Flow resolves the run and request key from its own protected
+    /// ledger and invokes the callback before releasing the owner fence.
     #[implements("FR-026-AC-8")]
-    pub fn with_assurance<P, S, M, T, E>(
+    pub fn with_assurance_readback<T>(
         &self,
-        query: &workflow::AssuranceQuery<P, S, M>,
-        visit: impl FnOnce(
-            &workflow::AssuranceReceipt<'_, P, S, M>,
-            &workflow::AssuranceReadCut,
-            &workflow::Reply,
-        ) -> std::result::Result<T, E>,
-    ) -> std::result::Result<T, workflow::AssuranceError<E>> {
+        original: &workflow::Proof,
+        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply) -> T,
+    ) -> Result<T> {
         let authority = self
             .authority
             .as_deref()
-            .ok_or_else(|| workflow::AssuranceError::Flow(workflow::unknown("owner fence")))?;
+            .ok_or_else(|| workflow::unknown("owner fence"))?;
         let store = self
             .protected_store
             .as_ref()
-            .ok_or_else(|| workflow::AssuranceError::Flow(workflow::unknown("protected store")))?;
-        workflow::assurance_readback(store, authority, query, visit)
+            .ok_or_else(|| workflow::unknown("protected store"))?;
+        workflow::assurance_readback(store, authority, original, visit)
     }
 
     /// Submit an explicit internal, control or gate request. No operation

@@ -1631,9 +1631,9 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
     let decision_key = format!("request/{}", s.sequence + 1);
     let decision = s.step(Command::Approve { token }, "permitted_human");
     assert_eq!(decision.events[0].payload["event_kind"], "E287");
-    let gate = EventId {
-        issuer: "ix-flow".into(),
-        issued_id: decision.events[0].id.clone(),
+    let original = Proof {
+        authority: "ix-flow".into(),
+        reference: decision.events[0].id.clone(),
     };
     let token_reference = decision.events[0].payload["payload"]["token"]["issued_id"]
         .as_str()
@@ -1656,40 +1656,28 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         assert!(matches!(owner.cut().consumer, Some(Consumer::Assurance)));
         assert!(!owner.cut().read_token);
     }
-    let query = AssuranceQuery {
-        plan: "plan",
-        scope: "scope",
-        method: "required-method",
-        run: RunCoordinate::new(request.run.clone()),
-        gate,
-    };
     let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
         .with_authority(Box::new(s.lab.clone()));
-    let mut wrong_run = query.clone();
-    wrong_run.run = RunCoordinate::new("another-run");
     let mut visited = false;
-    let rejected = runner.with_assurance(&wrong_run, |_, _, _| {
+    let wrong_gate = Proof {
+        authority: "ix-flow".into(),
+        reference: "evt_not_in_ledger".into(),
+    };
+    let rejected = runner.with_assurance_readback(&wrong_gate, |_, _| {
         visited = true;
-        Ok::<_, ()>(())
+        ()
     });
-    assert!(matches!(rejected, Err(AssuranceError::Flow(_))));
+    assert!(rejected.is_err());
     assert!(!visited);
     let observed = runner
-        .with_assurance(&query, |receipt, cut, reply| {
+        .with_assurance_readback(&original, |cut, reply| {
             assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(cut.original, request);
-            assert_eq!(receipt.run.issued_id(), "demo");
-            assert_eq!(receipt.gate.issuer, "ix-flow");
-            assert_eq!(receipt.workflow_receipt.authority, "ix-flow");
-            assert_eq!(receipt.workflow_receipt.reference, query.gate.issued_id);
-            assert_eq!(receipt.revision, s.revision);
-            assert_eq!(*receipt.plan, "plan");
-            assert_eq!(*receipt.scope, "scope");
-            assert_eq!(*receipt.method, "required-method");
             assert_eq!(reply.instance.0["id"], "demo");
-            assert!(!format!("{receipt:?}{cut:?}{reply:?}").contains(&token_reference));
-            Ok::<_, ()>(reply.instance.0["stateVersion"].as_u64().unwrap())
+            assert_eq!(reply.instance.0["records"]["outcome"], original.reference);
+            assert!(!format!("{cut:?}{reply:?}").contains(&token_reference));
+            reply.instance.0["stateVersion"].as_u64().unwrap()
         })
         .unwrap();
     assert_eq!(observed, s.revision);
