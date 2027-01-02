@@ -202,6 +202,152 @@ fn original_sources_survive_only_their_exact_release_or_cancellation() {
     }
 }
 
+#[trace("FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_joins_accounting_sources_to_reservation_and_disposition() {
+    for row in [18, 20, 21, 23] {
+        let (mut s, c) = staged_account(row);
+        let read_key = c.original.key.clone();
+        submit(&mut s, c.clone());
+        let journal: serde_json::Value = serde_json::from_slice(&bytes(&s)).unwrap();
+        let source_id = &c.facts["M72-GateBinding"].reference;
+        let source = journal["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["original"] == *source_id)
+            .unwrap();
+        let reservation = source["run"]["gate"]["original"]["e505"].as_str().unwrap();
+        let disposition = if row.is_multiple_of(2) {
+            s.records["E285"].clone()
+        } else {
+            s.records["E504"].clone()
+        };
+        let request = QualificationReadRequest {
+            gate: None,
+            receipts: vec![super::qualified_proof(&disposition)],
+            accounting_for: vec![super::qualified_proof(reservation)],
+            no_phase_commit_for: Vec::new(),
+        };
+        let runner = super::qualification_runner(&mut s, &read_key, Some(Consumer::Qualification));
+        let accounting = runner
+            .with_qualification_readback(&request, &row, |_, _, _, readback| {
+                assert_eq!(readback.accounting.len(), 1);
+                readback.accounting[0].clone()
+            })
+            .unwrap();
+        assert_eq!(accounting.reservation.reference, reservation);
+        assert_eq!(accounting.gate.generation, 1);
+        assert_eq!(accounting.disposition.event.reference, disposition);
+        if row.is_multiple_of(2) {
+            assert_eq!(
+                accounting.gate_state,
+                QualificationAccountingGateState::Superseded
+            );
+            assert!(accounting.release.is_some());
+            assert_eq!(accounting.disposition.gate.as_ref().unwrap().generation, 2);
+            assert_ne!(
+                accounting
+                    .disposition
+                    .reservation
+                    .as_ref()
+                    .unwrap()
+                    .reference,
+                reservation
+            );
+        } else {
+            assert_eq!(
+                accounting.gate_state,
+                QualificationAccountingGateState::Superseded
+            );
+            assert!(accounting.release.is_none());
+            assert_eq!(
+                accounting
+                    .disposition
+                    .reservation
+                    .as_ref()
+                    .unwrap()
+                    .reference,
+                reservation
+            );
+        }
+    }
+}
+
+#[trace("FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_accepts_a_later_displacing_commit_after_multiple_releases() {
+    use Command::*;
+    let mut s = Scenario::new();
+    let mut definition = super::definition();
+    definition["phases"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name":"archive"}));
+    definition["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"from":"draft","to":"archive","defaultGate":"auto"}));
+    definition["governance"]["edges"]["draft->archive"] =
+        serde_json::json!({"automatic":"automatic/1"});
+    s.pin = parse_definition(definition).unwrap();
+    s.start();
+
+    s.step(
+        Advance {
+            to: "publish".into(),
+        },
+        "run_owner",
+    );
+    let original_gate = s.step(Propose, "workflow_reader");
+    release(&mut s);
+
+    s.step(
+        Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Propose, "workflow_reader");
+    release(&mut s);
+
+    s.step(
+        Advance {
+            to: "archive".into(),
+        },
+        "run_owner",
+    );
+    s.step(Propose, "workflow_reader");
+    s.step(Evaluate, "workflow_reader");
+    s.step(Decide, "gate_owner");
+    s.step(Recover, "run_owner");
+    let committed = s.step(Commit, "run_owner");
+    let accounting = account(&mut s, &original_gate);
+    let read_key = accounting.original.key.clone();
+    let reservation = original_gate.instance.0["records"]["advance"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accounting_row = submit(&mut s, accounting);
+    assert_eq!(accounting_row.instance.0["binding"], "M72-B18");
+
+    let request = QualificationReadRequest {
+        gate: None,
+        receipts: vec![super::qualified_proof(&committed.events[0].id)],
+        accounting_for: vec![super::qualified_proof(&reservation)],
+        no_phase_commit_for: Vec::new(),
+    };
+    let runner = super::qualification_runner(&mut s, &read_key, Some(Consumer::Qualification));
+    let receipt = runner
+        .with_qualification_readback(&request, &(), |_, _, _, readback| {
+            readback.accounting[0].clone()
+        })
+        .unwrap();
+    assert_eq!(receipt.gate.generation, 1);
+    assert_eq!(receipt.disposition.gate.as_ref().unwrap().generation, 3);
+    assert_eq!(receipt.disposition.event.reference, committed.events[0].id);
+}
+
 #[trace("FR-026-AC-2", "FR-026-AC-3", "FR-026-AC-4", "FR-026-AC-6")]
 #[test]
 fn stale_gate_after_refusal_or_expiry_cannot_be_displaced() {

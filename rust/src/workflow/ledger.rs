@@ -907,20 +907,38 @@ fn locate_qualification(
 ) -> Result<LocatedQualification> {
     let _lock = store.lock()?;
     let ledger = Ledger::open(store.root(), sync)?;
-    let gate_record = qualification_record(&ledger, &requested.gate)?;
-    let gate_event = gate_record
-        .event
-        .as_ref()
-        .ok_or_else(|| unknown("qualification gate original"))?;
-    if !matches!(
-        gate_event.payload["event_kind"].as_str(),
-        Some("E286" | "E287" | "E288" | "E507")
-    ) || !gate_record.row.starts_with("M72-")
-    {
-        return Err(unknown("qualification gate original"));
+    let (run_id, gate_key) = if let Some(gate) = &requested.gate {
+        let gate_record = qualification_record(&ledger, gate)?;
+        let gate_event = gate_record
+            .event
+            .as_ref()
+            .ok_or_else(|| unknown("qualification gate original"))?;
+        if !matches!(
+            gate_event.payload["event_kind"].as_str(),
+            Some("E286" | "E287" | "E288" | "E507")
+        ) || !gate_record.row.starts_with("M72-")
+        {
+            return Err(unknown("qualification gate original"));
+        }
+        (
+            gate_record.request.run.clone(),
+            gate_record.request.key.clone(),
+        )
+    } else {
+        let first = requested
+            .accounting_for
+            .first()
+            .ok_or_else(|| unknown("qualification locator"))?;
+        let (_, source) = qualification_accounting_source(&ledger, first)?;
+        (source.request.run.clone(), source.request.key.clone())
+    };
+    let run_id = run_id.as_str();
+    for reservation in &requested.accounting_for {
+        let (_, source) = qualification_accounting_source(&ledger, reservation)?;
+        if source.request.run != run_id {
+            return Err(unknown("qualification accounting run binding"));
+        }
     }
-    let run_id = gate_record.request.run.as_str();
-    let gate_key = gate_record.request.key.clone();
     let run = ledger
         .current(run_id)
         .ok_or_else(|| unknown("qualification workflow run"))?;
@@ -981,17 +999,266 @@ fn qualification_record<'a>(ledger: &'a Ledger, proof: &Proof) -> Result<&'a Rec
     Ok(record)
 }
 
+fn qualification_accounting_source<'a>(
+    ledger: &'a Ledger,
+    reservation: &Proof,
+) -> Result<(&'a Record, &'a Record)> {
+    let reserve = qualification_record(ledger, reservation)?;
+    let event = reserve
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification E505 reservation"))?;
+    let reserved = reserve
+        .run
+        .as_ref()
+        .and_then(|run| run.pending.as_ref())
+        .ok_or_else(|| unknown("qualification E505 reservation"))?;
+    if event.payload["event_kind"] != "E505"
+        || reserve.request.run.trim().is_empty()
+        || reserved.e505 != event.id
+        || reserved.e505 != reservation.reference
+    {
+        return Err(unknown("qualification E505 reservation"));
+    }
+    let source_rows = ["M72-B18", "M72-B20", "M72-B21", "M72-B23"];
+    let mut sources = ledger.records.iter().filter(|candidate| {
+        source_rows.contains(&candidate.row.as_str())
+            && candidate.request.run == reserve.request.run
+            && (candidate
+                .accounted
+                .as_ref()
+                .or_else(|| candidate.run.as_ref().and_then(|run| run.gate.as_ref())))
+            .is_some_and(|gate| gate.original.e505 == reservation.reference)
+    });
+    let source = sources
+        .next()
+        .ok_or_else(|| unknown("qualification accounting source"))?;
+    if sources.next().is_some() {
+        return Err(unknown("ambiguous qualification accounting source"));
+    }
+    let gate = source
+        .accounted
+        .as_ref()
+        .or_else(|| source.run.as_ref().and_then(|run| run.gate.as_ref()))
+        .ok_or_else(|| unknown("qualification accounting gate"))?;
+    if gate.original.e505 != reservation.reference
+        || gate.original.generation != reserved.generation
+        || gate.original.key != reserved.key
+    {
+        return Err(unknown("qualification accounting reservation binding"));
+    }
+    Ok((reserve, source))
+}
+
+fn qualification_accounting_receipt(
+    ledger: &Ledger,
+    reservation: &Proof,
+    read: &Request,
+) -> Result<QualificationAccountingReceipt> {
+    let (reserve, source) = qualification_accounting_source(ledger, reservation)?;
+    if source.request.run != read.run || source.request.key != read.key {
+        return Err(unknown("qualification accounting read binding"));
+    }
+    let gate = source
+        .accounted
+        .as_ref()
+        .or_else(|| source.run.as_ref().and_then(|run| run.gate.as_ref()))
+        .ok_or_else(|| unknown("qualification accounting gate"))?;
+    let gate_identity = QualificationGateIdentity {
+        id: format!("{}/{}", source.request.run, gate.compare.generation),
+        generation: gate.compare.generation,
+    };
+    let release = if matches!(source.row.as_str(), "M72-B18" | "M72-B20") {
+        let mut releases = ledger.records.iter().filter(|candidate| {
+            candidate.row == "M71-B30"
+                && candidate.request.run == source.request.run
+                && candidate
+                    .run
+                    .as_ref()
+                    .and_then(|run| run.gate.as_ref())
+                    .is_some_and(|original| {
+                        original.original.e505 == reservation.reference
+                            && original.compare.generation == gate.compare.generation
+                    })
+        });
+        let release = releases
+            .next()
+            .ok_or_else(|| unknown("qualification accounting release"))?;
+        if releases.next().is_some() {
+            return Err(unknown("ambiguous qualification accounting release"));
+        }
+        Some(accounting_record(release))
+    } else {
+        None
+    };
+    let (expected_disposition, disposition_record, state_matches) = match source.row.as_str() {
+        "M72-B18" | "M72-B20" => {
+            let release_record = ledger
+                .records
+                .iter()
+                .find(|candidate| {
+                    candidate.row == "M71-B30"
+                        && release
+                            .as_ref()
+                            .is_some_and(|value| candidate.original == value.record_id)
+                })
+                .ok_or_else(|| unknown("qualification accounting release"))?;
+            let release_pos = ledger
+                .records
+                .iter()
+                .position(|candidate| candidate.original == release_record.original)
+                .ok_or_else(|| unknown("qualification accounting release"))?;
+            let (next_reservation, committed_id) = source
+                .run
+                .as_ref()
+                .and_then(|run| run.committed.as_ref())
+                .ok_or_else(|| unknown("qualification accounting E285"))?;
+            if next_reservation.generation <= gate.compare.generation
+                || next_reservation.e505 == reservation.reference
+                || next_reservation.from != gate.original.from
+                || next_reservation.to == gate.original.to
+            {
+                return Err(unknown("qualification accounting E285 reservation"));
+            }
+            let commit = qualification_record(
+                ledger,
+                &Proof {
+                    authority: "ix-flow".into(),
+                    reference: committed_id.clone(),
+                },
+            )?;
+            if commit.request.run != source.request.run
+                || commit
+                    .run
+                    .as_ref()
+                    .and_then(|run| run.committed.as_ref())
+                    .is_none_or(|(reserved, _)| {
+                        reserved.e505 != next_reservation.e505
+                            || reserved.generation != next_reservation.generation
+                            || reserved.key != next_reservation.key
+                    })
+            {
+                return Err(unknown("qualification accounting E285 reservation binding"));
+            }
+            if ledger
+                .records
+                .iter()
+                .position(|candidate| candidate.original == commit.original)
+                .is_none_or(|commit_pos| commit_pos <= release_pos)
+            {
+                return Err(unknown("qualification accounting E285 order"));
+            }
+            (
+                QualificationDecision::PhaseCommitted,
+                commit,
+                gate.state == GateState::Superseded,
+            )
+        }
+        "M72-B21" | "M72-B23" => {
+            let mut cancellations = ledger.records.iter().filter(|candidate| {
+                candidate.request.run == source.request.run
+                    && candidate.event.as_ref().is_some_and(|event| {
+                        event.payload["event_kind"] == "E504"
+                            && candidate
+                                .run
+                                .as_ref()
+                                .and_then(|run| run.gate.as_ref())
+                                .is_some_and(|original| {
+                                    original.original.e505 == reservation.reference
+                                        && original.compare.generation == gate.compare.generation
+                                })
+                    })
+            });
+            let cancellation = cancellations
+                .next()
+                .ok_or_else(|| unknown("qualification accounting E504"))?;
+            if cancellations.next().is_some() {
+                return Err(unknown("ambiguous qualification accounting E504"));
+            }
+            (
+                QualificationDecision::Cancelled,
+                cancellation,
+                gate.state == GateState::Superseded,
+            )
+        }
+        _ => return Err(unknown("unsupported qualification accounting row")),
+    };
+    let disposition_event = disposition_record
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification accounting disposition"))?;
+    let disposition = qualification_receipt(disposition_record, disposition_event)?;
+    if disposition.decision != expected_disposition
+        || !state_matches
+        || (expected_disposition == QualificationDecision::Cancelled
+            && (disposition.gate.as_ref() != Some(&gate_identity)
+                || disposition.reservation.as_ref() != Some(reservation)))
+        || (expected_disposition == QualificationDecision::PhaseCommitted
+            && disposition
+                .gate
+                .as_ref()
+                .is_none_or(|identity| identity.generation <= gate_identity.generation))
+    {
+        return Err(unknown("qualification accounting disposition state"));
+    }
+    let reservation_event = reserve
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("qualification E505 reservation"))?;
+    if reservation_event.payload["event_kind"] != "E505" {
+        return Err(unknown("qualification E505 reservation"));
+    }
+    Ok(QualificationAccountingReceipt {
+        reservation: reservation.clone(),
+        gate: gate_identity,
+        gate_state: qualification_gate_state(gate.state),
+        gate_revision: gate.compare.revision,
+        source: accounting_record(source),
+        release,
+        disposition,
+    })
+}
+
+fn accounting_record(record: &Record) -> QualificationAccountingRecord {
+    QualificationAccountingRecord {
+        row: record.row.clone(),
+        record_id: record.original.clone(),
+        request: record.request.clone(),
+    }
+}
+
+fn qualification_gate_state(state: GateState) -> QualificationAccountingGateState {
+    match state {
+        GateState::Proposed => QualificationAccountingGateState::Proposed,
+        GateState::Open => QualificationAccountingGateState::Open,
+        GateState::Deferred => QualificationAccountingGateState::Deferred,
+        GateState::AwaitingAcknowledgement => {
+            QualificationAccountingGateState::AwaitingAcknowledgement
+        }
+        GateState::Acknowledged => QualificationAccountingGateState::Acknowledged,
+        GateState::AutoAcknowledged => QualificationAccountingGateState::AutoAcknowledged,
+        GateState::Refused => QualificationAccountingGateState::Refused,
+        GateState::Expired => QualificationAccountingGateState::Expired,
+        GateState::Superseded => QualificationAccountingGateState::Superseded,
+    }
+}
+
 fn qualification_readback_from_ledger(
     ledger: &Ledger,
     requested: &QualificationReadRequest,
     read: &Request,
     cut: &Cut,
 ) -> Result<QualificationReadback> {
-    let gate_record = qualification_record(ledger, &requested.gate)?;
-    if gate_record.request.run != read.run
-        || gate_record.request.key != read.key
-        || !gate_record.row.starts_with("M72-")
-    {
+    let gate_record = requested
+        .gate
+        .as_ref()
+        .map(|proof| qualification_record(ledger, proof))
+        .transpose()?;
+    if gate_record.is_some_and(|record| {
+        record.request.run != read.run
+            || record.request.key != read.key
+            || !record.row.starts_with("M72-")
+    }) {
         return Err(unknown("qualification gate read binding"));
     }
     let admission = qualification_admission(ledger, &read.run)?;
@@ -1027,8 +1294,53 @@ fn qualification_readback_from_ledger(
             .ok_or_else(|| unknown("qualification receipt event"))?;
         receipts.push(qualification_receipt(record, event)?);
     }
-    if !identities.contains(requested.gate.reference.as_str()) {
-        return Err(unknown("qualification gate receipt missing"));
+    if let Some(gate) = &requested.gate {
+        if !identities.contains(gate.reference.as_str()) {
+            return Err(unknown("qualification gate receipt missing"));
+        }
+    }
+
+    let mut accounting_ids = BTreeSet::new();
+    let mut accounting = Vec::with_capacity(requested.accounting_for.len());
+    for reservation in &requested.accounting_for {
+        if !accounting_ids.insert(reservation.reference.as_str()) {
+            return Err(unknown("duplicate qualification accounting reservation"));
+        }
+        accounting.push(qualification_accounting_receipt(ledger, reservation, read)?);
+    }
+
+    let mut expected_reservations = requested
+        .accounting_for
+        .iter()
+        .map(|proof| proof.reference.as_str())
+        .collect::<BTreeSet<_>>();
+    if let Some(gate) = &requested.gate {
+        let gate_receipt = receipts
+            .iter()
+            .find(|receipt| receipt.event == *gate)
+            .ok_or_else(|| unknown("qualification gate receipt missing"))?;
+        let reservation = gate_receipt
+            .reservation
+            .as_ref()
+            .ok_or_else(|| unknown("qualification gate reservation"))?;
+        expected_reservations.insert(reservation.reference.as_str());
+    }
+    for accounted in &accounting {
+        if let Some(reservation) = &accounted.disposition.reservation {
+            expected_reservations.insert(reservation.reference.as_str());
+        }
+    }
+    for receipt in &receipts {
+        if receipt.decision == QualificationDecision::Admission {
+            continue;
+        }
+        let reservation = receipt
+            .reservation
+            .as_ref()
+            .ok_or_else(|| unknown("qualification receipt reservation"))?;
+        if !expected_reservations.contains(reservation.reference.as_str()) {
+            return Err(unknown("qualification receipt reservation mismatch"));
+        }
     }
 
     let mut no_phase_ids = BTreeSet::new();
@@ -1081,6 +1393,10 @@ fn qualification_readback_from_ledger(
             deferred: deferred.clone(),
             run: run.id.clone(),
             gate: gate_identity,
+            reservation: Proof {
+                authority: "ix-flow".into(),
+                reference: gate.original.e505.clone(),
+            },
             ledger_head: ledger.head.clone(),
         });
     }
@@ -1101,6 +1417,7 @@ fn qualification_readback_from_ledger(
     Ok(QualificationReadback {
         admission: admission_receipt,
         receipts,
+        accounting,
         no_phase_commits,
     })
 }
@@ -1168,7 +1485,7 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
     {
         return Err(unknown("qualification event binding"));
     }
-    let (decision, gate) = match event_kind {
+    let (decision, gate, reservation) = match event_kind {
         "E284" => {
             if record.row != "M71-admission"
                 || event.kind != "workflow.created"
@@ -1178,7 +1495,7 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
             {
                 return Err(unknown("qualification admission original"));
             }
-            (QualificationDecision::Admission, None)
+            (QualificationDecision::Admission, None, None)
         }
         "E285" => {
             if !record.row.starts_with("M71-")
@@ -1189,7 +1506,22 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
             {
                 return Err(unknown("qualification phase original"));
             }
-            (QualificationDecision::PhaseCommitted, None)
+            let reserved = run
+                .committed
+                .as_ref()
+                .map(|(reserved, _)| reserved)
+                .ok_or_else(|| unknown("qualification phase reservation"))?;
+            (
+                QualificationDecision::PhaseCommitted,
+                Some(QualificationGateIdentity {
+                    id: format!("{}/{}", run.id, reserved.generation),
+                    generation: reserved.generation,
+                }),
+                Some(Proof {
+                    authority: "ix-flow".into(),
+                    reference: reserved.e505.clone(),
+                }),
+            )
         }
         "E504" => {
             if !record.row.starts_with("M71-")
@@ -1200,7 +1532,21 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
             {
                 return Err(unknown("qualification cancellation original"));
             }
-            (QualificationDecision::Cancelled, None)
+            let gate = run
+                .gate
+                .as_ref()
+                .ok_or_else(|| unknown("qualification cancellation reservation"))?;
+            (
+                QualificationDecision::Cancelled,
+                Some(QualificationGateIdentity {
+                    id: format!("{}/{}", run.id, gate.compare.generation),
+                    generation: gate.compare.generation,
+                }),
+                Some(Proof {
+                    authority: "ix-flow".into(),
+                    reference: gate.original.e505.clone(),
+                }),
+            )
         }
         "E286" | "E287" | "E288" | "E507" => {
             let expected_kind = match event_kind {
@@ -1259,6 +1605,10 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
                     id: expected_id,
                     generation: gate.compare.generation,
                 }),
+                Some(Proof {
+                    authority: "ix-flow".into(),
+                    reference: gate.original.e505.clone(),
+                }),
             )
         }
         _ => return Err(unknown("unsupported qualification event version")),
@@ -1284,6 +1634,7 @@ fn qualification_receipt(record: &Record, event: &Event) -> Result<Qualification
         invocation: record.invocation.clone(),
         correlation_id: correlation_id.to_owned(),
         gate,
+        reservation,
         decision,
     })
 }

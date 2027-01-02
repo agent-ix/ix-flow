@@ -500,10 +500,13 @@ pub struct AssuranceEvent {
 /// coordinates never authorize a workflow mutation.
 #[derive(Debug, Clone)]
 pub struct QualificationReadRequest {
-    /// Exact M72 original gate event used to locate the protected run.
-    pub gate: Proof,
+    /// Exact M72 original gate event used to locate the protected run. Omit it
+    /// only when requesting non-event M72 accounting sources by E505 proof.
+    pub gate: Option<Proof>,
     /// Exact source originals M76 will compare inside the fenced visitor.
     pub receipts: Vec<Proof>,
+    /// Exact M71 E505 reservations whose M72 accounting source is required.
+    pub accounting_for: Vec<Proof>,
     /// Deferred E286 originals for which M76 requires an owner-proved absence
     /// of a phase commit in the same gate generation.
     pub no_phase_commit_for: Vec<Proof>,
@@ -603,8 +606,63 @@ pub struct QualificationReceipt {
     pub correlation_id: String,
     /// Exact gate identity for M72 receipts.
     pub gate: Option<QualificationGateIdentity>,
+    /// Exact M71 E505 reservation consumed by this receipt, when applicable.
+    pub reservation: Option<Proof>,
     /// Safe source decision derived from the exact original.
     pub decision: QualificationDecision,
+}
+
+/// Public state of a protected M72 gate accounting snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualificationAccountingGateState {
+    /// Proposed, before prerequisite evaluation.
+    Proposed,
+    /// Open and eligible for its declared decision.
+    Open,
+    /// Deferred while waiting for a human decision.
+    Deferred,
+    /// Awaiting acknowledgement after presentation.
+    AwaitingAcknowledgement,
+    /// Human acknowledged.
+    Acknowledged,
+    /// Automatically acknowledged.
+    AutoAcknowledged,
+    /// Human refused.
+    Refused,
+    /// Independently expired.
+    Expired,
+    /// Superseded by an exact later reservation.
+    Superseded,
+}
+
+/// Identifiable non-event record retained in the protected accounting chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationAccountingRecord {
+    /// Exact reducer row that produced this record.
+    pub row: String,
+    /// Protected ledger record identity.
+    pub record_id: String,
+    /// Original command coordinates for this record.
+    pub request: Request,
+}
+
+/// Exact B18/B20/B21/B23 accounting source with its E505 and disposition joins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationAccountingReceipt {
+    /// Exact M71 E505 reservation receipt.
+    pub reservation: Proof,
+    /// M72 gate identity and generation bound to that reservation.
+    pub gate: QualificationGateIdentity,
+    /// State of the persisted accounting snapshot.
+    pub gate_state: QualificationAccountingGateState,
+    /// Gate revision from the exact M72 snapshot.
+    pub gate_revision: u64,
+    /// Exact non-event source row (M72-B18/B20/B21/B23).
+    pub source: QualificationAccountingRecord,
+    /// Exact M71 B30 release record for B18/B20.
+    pub release: Option<QualificationAccountingRecord>,
+    /// Exact E285/E504 disposition receipt joined to this accounting source.
+    pub disposition: QualificationReceipt,
 }
 
 /// Owner-verified negative proof that a deferred E286 did not receive an
@@ -617,6 +675,8 @@ pub struct QualificationNoPhaseCommit {
     pub run: String,
     /// Exact deferred gate identity.
     pub gate: QualificationGateIdentity,
+    /// Exact E505 reservation whose generation was checked for an E285.
+    pub reservation: Proof,
     /// Protected ledger head against which absence was checked.
     pub ledger_head: String,
 }
@@ -628,6 +688,9 @@ pub struct QualificationReadback {
     pub admission: QualificationReceipt,
     /// Requested M71 and M72 originals in request order.
     pub receipts: Vec<QualificationReceipt>,
+    /// Requested original M72 accounting rows, each joined to its E505 and
+    /// exact E285/E504 disposition.
+    pub accounting: Vec<QualificationAccountingReceipt>,
     /// Explicit owner-verified negative proofs requested for deferred E286s.
     pub no_phase_commits: Vec<QualificationNoPhaseCommit>,
 }

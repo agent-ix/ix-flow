@@ -1803,11 +1803,12 @@ fn qualification_readback_refuses_when_run_revision_changes_before_fence() {
     read.presentation = None;
     s.lab.register(read, BEFORE);
     let requested = QualificationReadRequest {
-        gate: qualified_proof(&automatic.events[0].id),
+        gate: Some(qualified_proof(&automatic.events[0].id)),
         receipts: vec![
             qualified_proof(&s.records["E284"]),
             qualified_proof(&automatic.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: Vec::new(),
     };
     let authority = MutateBeforeAcquire {
@@ -1849,12 +1850,13 @@ fn qualification_readback_projects_exact_token_free_originals_under_fence() {
     assert_eq!(phase.events[0].payload["event_kind"], "E285");
 
     let request = QualificationReadRequest {
-        gate: qualified_proof(&automatic.events[0].id),
+        gate: Some(qualified_proof(&automatic.events[0].id)),
         receipts: vec![
             qualified_proof(&s.records["E284"]),
             qualified_proof(&automatic.events[0].id),
             qualified_proof(&phase.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: Vec::new(),
     };
     let query = ("m76-run/1", s.pin.content_hash.clone());
@@ -1924,8 +1926,9 @@ fn qualification_readback_projects_exact_token_free_originals_under_fence() {
     assert!(!visited);
 
     let bad = QualificationReadRequest {
-        gate: qualified_proof("evt_missing"),
+        gate: Some(qualified_proof("evt_missing")),
         receipts: vec![qualified_proof("evt_missing")],
+        accounting_for: Vec::new(),
         no_phase_commit_for: Vec::new(),
     };
     assert!(runner
@@ -1943,11 +1946,12 @@ fn qualification_readback_proves_deferred_absence_and_refuses_after_phase_commit
     let deferred_id = s.records["E286"].clone();
     let gate_key = format!("request/{}", s.sequence);
     let request = QualificationReadRequest {
-        gate: qualified_proof(&deferred_id),
+        gate: Some(qualified_proof(&deferred_id)),
         receipts: vec![
             qualified_proof(&s.records["E284"]),
             qualified_proof(&deferred_id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: vec![qualified_proof(&deferred_id)],
     };
     let query = "m76-deferred/1";
@@ -1964,6 +1968,10 @@ fn qualification_readback_proves_deferred_absence_and_refuses_after_phase_commit
             assert_eq!(readback.no_phase_commits.len(), 1);
             assert_eq!(readback.no_phase_commits[0].deferred.reference, deferred_id);
             assert_eq!(readback.no_phase_commits[0].gate.generation, 1);
+            assert_eq!(
+                readback.no_phase_commits[0].reservation,
+                readback.receipts[1].reservation.clone().unwrap()
+            );
             format!("{reply:?}{readback:?}")
         })
         .unwrap();
@@ -1973,6 +1981,7 @@ fn qualification_readback_proves_deferred_absence_and_refuses_after_phase_commit
     let missing_negative = QualificationReadRequest {
         gate: request.gate.clone(),
         receipts: request.receipts.clone(),
+        accounting_for: Vec::new(),
         no_phase_commit_for: Vec::new(),
     };
     let mut visited = false;
@@ -1988,13 +1997,14 @@ fn qualification_readback_proves_deferred_absence_and_refuses_after_phase_commit
     let phase = s.step(Command::Commit, "run_owner");
     assert_eq!(phase.events[0].payload["event_kind"], "E285");
     let phase_request = QualificationReadRequest {
-        gate: qualified_proof(&deferred_id),
+        gate: Some(qualified_proof(&deferred_id)),
         receipts: vec![
             qualified_proof(&s.records["E284"]),
             qualified_proof(&deferred_id),
             qualified_proof(&acknowledged.events[0].id),
             qualified_proof(&phase.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: vec![qualified_proof(&deferred_id)],
     };
     let mut read = s.offer(Command::Read, "qualification_reader");
@@ -2028,12 +2038,13 @@ fn qualification_readback_projects_refusal_expiry_and_cancellation_originals() {
     assert_eq!(refusal.events[0].payload["event_kind"], "E287");
     let refusal_key = format!("request/{}", refused.sequence);
     let refusal_request = QualificationReadRequest {
-        gate: qualified_proof(&refusal.events[0].id),
+        gate: Some(qualified_proof(&refusal.events[0].id)),
         receipts: vec![
             qualified_proof(&refused.records["E284"]),
             qualified_proof(&deferred_id),
             qualified_proof(&refusal.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: vec![qualified_proof(&deferred_id)],
     };
     let refusal_runner =
@@ -2053,12 +2064,13 @@ fn qualification_readback_projects_refusal_expiry_and_cancellation_originals() {
     assert_eq!(expiry.events[0].payload["event_kind"], "E507");
     let expiry_key = format!("request/{}", expired.sequence);
     let expiry_request = QualificationReadRequest {
-        gate: qualified_proof(&expiry.events[0].id),
+        gate: Some(qualified_proof(&expiry.events[0].id)),
         receipts: vec![
             qualified_proof(&expired.records["E284"]),
             qualified_proof(&deferred_id),
             qualified_proof(&expiry.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: vec![qualified_proof(&deferred_id)],
     };
     let expiry_runner =
@@ -2083,12 +2095,13 @@ fn qualification_readback_projects_refusal_expiry_and_cancellation_originals() {
     );
     assert_eq!(cancel.events[0].payload["event_kind"], "E504");
     let cancel_request = QualificationReadRequest {
-        gate: qualified_proof(&deferred_id),
+        gate: Some(qualified_proof(&deferred_id)),
         receipts: vec![
             qualified_proof(&cancelled.records["E284"]),
             qualified_proof(&deferred_id),
             qualified_proof(&cancel.events[0].id),
         ],
+        accounting_for: Vec::new(),
         no_phase_commit_for: vec![qualified_proof(&deferred_id)],
     };
     let cancel_runner =
@@ -2099,6 +2112,72 @@ fn qualification_readback_projects_refusal_expiry_and_cancellation_originals() {
         })
         .unwrap();
     assert_eq!(cancel_result, QualificationDecision::Cancelled);
+}
+
+#[trace("FR-026-AC-3", "FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn qualification_readback_rejects_a_phase_from_another_gate_generation() {
+    let mut s = Scenario::new();
+    let mut definition = definition();
+    definition["transitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":"revise","to":"publish","defaultGate":"hitl"}));
+    definition["governance"]["edges"]["revise->publish"] = json!({
+        "human":{"issuer":"lab","id":"person"},
+        "deadline":DEADLINE
+    });
+    s.pin = parse_definition(definition).unwrap();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let first_gate = s.step(Command::Decide, "gate_owner");
+    let first_gate_key = format!("request/{}", s.sequence);
+    s.step(Command::Recover, "run_owner");
+    s.step(Command::Commit, "run_owner");
+    s.step(
+        Command::Advance {
+            to: "publish".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let deferred = s.step(Command::Decide, "gate_owner");
+    let token = deferred.instance.0["openGates"][0]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.step(Command::Approve { token }, "permitted_human");
+    s.step(Command::Recover, "run_owner");
+    let phase = s.step(Command::Commit, "run_owner");
+
+    let request = QualificationReadRequest {
+        gate: Some(qualified_proof(&first_gate.events[0].id)),
+        receipts: vec![
+            qualified_proof(&s.records["E284"]),
+            qualified_proof(&first_gate.events[0].id),
+            qualified_proof(&phase.events[0].id),
+        ],
+        accounting_for: Vec::new(),
+        no_phase_commit_for: Vec::new(),
+    };
+    let runner = qualification_runner(&mut s, &first_gate_key, Some(Consumer::Qualification));
+    let mut visited = false;
+    let error = runner
+        .with_qualification_readback(&request, &(), |_, _, _, _| visited = true)
+        .unwrap_err();
+    assert_eq!(
+        error.details["fact"],
+        "qualification receipt reservation mismatch"
+    );
+    assert!(!visited);
 }
 
 #[trace("FR-026-AC-2", "FR-026-AC-6", "FR-026-AC-8")]
