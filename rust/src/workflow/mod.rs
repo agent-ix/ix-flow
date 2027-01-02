@@ -324,6 +324,24 @@ pub trait M12AssignmentReadback {
     ) -> Option<Box<dyn Fence + 'a>>;
 }
 
+/// The M70 owner supplies a call-scoped, held enrollment fence for one exact
+/// Flow read and opaque caller query. Flow resolves the M71 request, E284 and
+/// current M72 decision first. The callback must authenticate its own M70
+/// Locator, plan, scope and required-method relation; Flow does not infer
+/// those facts from the workflow phase or decision. The returned cut must
+/// affirm the read grant and must include the exact current assignment when
+/// the M71 admission is assignment-backed. Returning `None` refuses the read.
+pub trait M70AssuranceEnrollment<Q> {
+    /// Acquire the M70 enrollment fence for this exact current Flow original.
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        request: &Request,
+        admission: &M71OriginalReceipt,
+        gate: &Proof,
+        query: &Q,
+    ) -> Option<Box<dyn Fence + 'a>>;
+}
+
 /// External consumers receive scoped readback only. The owner binds the
 /// assignment or initiating duty to this invocation before supplying the cut.
 #[derive(Debug, Clone)]

@@ -127,6 +127,191 @@ impl Authority for BoardAssignmentAuthority {
     }
 }
 
+/// Production M70 read authority. Flow resolves the exact E284 and current
+/// E287/E288 from its protected ledger, then asks the M70 owner for its held
+/// enrollment fence. The final M71 current-record check runs again while that
+/// fence is held.
+pub(crate) struct M71AssuranceAuthority<'a, Q> {
+    store: Store,
+    enrollment: &'a dyn M70AssuranceEnrollment<Q>,
+    query: &'a Q,
+}
+
+struct M71AssuranceFence<'a> {
+    cut: Cut,
+    enrollment: Box<dyn Fence + 'a>,
+}
+
+impl Fence for M71AssuranceFence<'_> {
+    fn cut(&self) -> &Cut {
+        &self.cut
+    }
+
+    fn now(&self) -> Result<String> {
+        self.enrollment.now()
+    }
+}
+
+impl<'a, Q> M71AssuranceAuthority<'a, Q> {
+    fn new(store: Store, enrollment: &'a dyn M70AssuranceEnrollment<Q>, query: &'a Q) -> Self {
+        Self {
+            store,
+            enrollment,
+            query,
+        }
+    }
+}
+
+impl<Q> Authority for M71AssuranceAuthority<'_, Q> {
+    #[implements("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+        let (request, admission, gate, assignment) = {
+            let _lock = self.store.lock()?;
+            let ledger = Ledger::open(self.store.root(), &synchronize)?;
+            let current = ledger
+                .current(run)
+                .ok_or_else(|| unknown("M70 current workflow run"))?;
+            let admission = unique_m71_admission(&ledger, run)?;
+            if admission.request.key.trim().is_empty()
+                || admission.invocation != current.invocation
+                || admission.definition_hash != current.definition
+                || admission.assignment != current.assignment
+            {
+                return Err(unknown("M70 current admission binding"));
+            }
+            let mut decisions = ledger.records.iter().filter_map(|record| {
+                let event = record.event.as_ref()?;
+                let event_kind = event.payload["event_kind"].as_str()?;
+                (record.row.starts_with("M72-")
+                    && record.request.run == run
+                    && record.request.key == key
+                    && matches!(event_kind, "E287" | "E288")
+                    && current_gate_matches(
+                        record,
+                        current,
+                        event,
+                        &Proof {
+                            authority: "ix-flow".into(),
+                            reference: event.id.clone(),
+                        },
+                    ))
+                .then_some((record, event))
+            });
+            let (_decision, event) = decisions
+                .next()
+                .ok_or_else(|| unknown("M70 current gate decision"))?;
+            if decisions.next().is_some() {
+                return Err(unknown("M70 current gate decision"));
+            }
+            let gate = Proof {
+                authority: "ix-flow".into(),
+                reference: event.id.clone(),
+            };
+            let admission_event = admission
+                .event
+                .as_ref()
+                .ok_or_else(|| unknown("M70 E284 admission"))?;
+            let receipt = m71_original_receipt(admission, admission_event)?;
+            (
+                Request {
+                    run: current.id.clone(),
+                    key: key.to_owned(),
+                    revision: current.revision,
+                    gate: None,
+                    command: Command::Read,
+                },
+                receipt,
+                gate,
+                current.assignment.clone(),
+            )
+        };
+        if request.key.trim().is_empty() {
+            return Err(unknown("M70 read key"));
+        }
+        let fence = self
+            .enrollment
+            .acquire_current_enrollment(&request, &admission, &gate, self.query)
+            .ok_or_else(|| unknown("M70 current enrollment"))?;
+        let owner_cut = fence.cut();
+        if owner_cut.root != *self.store.root()
+            || owner_cut.original != request
+            || !owner_cut.read
+            || owner_cut.read_token
+            || !matches!(owner_cut.consumer.as_ref(), Some(Consumer::Assurance))
+            || owner_cut.permitted != Some(true)
+            || owner_cut.invocation != admission.correlation_id
+            || owner_cut.definition_hash != admission.definition_hash
+            || owner_cut.assignment != assignment
+            || owner_cut.current_assignment != assignment
+        {
+            return Err(unknown("M70 assurance read scope"));
+        }
+        let cause = Proof {
+            authority: "M71".into(),
+            reference: admission.id.clone(),
+        };
+        provenance(
+            &request,
+            &owner_cut.issuer,
+            &owner_cut.authorization,
+            &cause,
+        )?;
+        let cut = Cut {
+            root: self.store.root().to_owned(),
+            authorization: owner_cut.authorization.clone(),
+            cause,
+            original: request,
+            invocation: admission.correlation_id.clone(),
+            definition_hash: admission.definition_hash.clone(),
+            principal: owner_cut.principal.clone(),
+            actor: owner_cut.actor,
+            role: owner_cut.role.clone(),
+            issuer: owner_cut.issuer.clone(),
+            assignment: owner_cut.assignment.clone(),
+            current_assignment: owner_cut.current_assignment.clone(),
+            consumer: Some(Consumer::Assurance),
+            contracts: owner_cut.contracts.clone(),
+            facts: owner_cut.facts.clone(),
+            permitted: owner_cut.permitted,
+            read: true,
+            read_token: false,
+            human: None,
+            presentation: None,
+            automatic: None,
+            capability: None,
+            cleared: None,
+            delegate_for: None,
+            custody: None,
+            verdicts: BTreeMap::new(),
+            clock: None,
+            wait: None,
+        };
+        Ok(Box::new(M71AssuranceFence {
+            cut,
+            enrollment: fence,
+        }))
+    }
+}
+
+fn unique_m71_admission<'a>(ledger: &'a Ledger, run: &str) -> Result<&'a Record> {
+    let mut admissions = ledger.records.iter().filter(|record| {
+        record.row == "M71-admission"
+            && record.request.run == run
+            && matches!(record.request.command, Command::Create)
+            && record
+                .event
+                .as_ref()
+                .is_some_and(|event| event.payload["event_kind"] == "E284")
+    });
+    let admission = admissions
+        .next()
+        .ok_or_else(|| unknown("M70 E284 admission"))?;
+    if admissions.next().is_some() {
+        return Err(unknown("ambiguous M70 E284 admission"));
+    }
+    Ok(admission)
+}
+
 fn io(e: io::Error) -> CoreError {
     CoreError::command_failed(e.to_string())
 }
@@ -906,9 +1091,9 @@ pub(crate) fn execute(
 /// while keeping the owner fence held through the caller's observation.
 pub(crate) fn assurance_readback<Q, T>(
     store: &Store,
-    authority: &dyn Authority,
     gate_proof: &Proof,
     query: &Q,
+    enrollment: &dyn M70AssuranceEnrollment<Q>,
     visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q, &AssuranceEvent) -> T,
 ) -> Result<T> {
     let located = locate_decision(store, gate_proof, &synchronize)?;
@@ -917,6 +1102,7 @@ pub(crate) fn assurance_readback<Q, T>(
     let decision = located.decision;
     let mut result = None;
     let mut visit = Some(visit);
+    let authority = M71AssuranceAuthority::new(store.clone(), enrollment, query);
     let mut observe = |cut: &Cut, reply: &Reply, _decision: &Proof| {
         if let Some(visit) = visit.take() {
             let safe_cut = AssuranceReadCut::from_owner(cut, admission_request.clone());
@@ -925,7 +1111,7 @@ pub(crate) fn assurance_readback<Q, T>(
     };
     transact_inner(
         store,
-        authority,
+        &authority,
         &request,
         None,
         &synchronize,
