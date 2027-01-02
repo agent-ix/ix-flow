@@ -1387,7 +1387,13 @@ fn qualification_accounting_receipt(
     read: &Request,
 ) -> Result<QualificationAccountingReceipt> {
     let (reserve, source) = qualification_accounting_source(ledger, reservation)?;
-    if source.request.run != read.run || source.request.key != read.key {
+    // Accounting records are keyed by the operation that produced their
+    // reservation, while `read` is keyed by the requested gate (or the
+    // accounting lookup when no gate was supplied). A cross-generation
+    // read therefore cannot require these operation keys to match. The
+    // protected source lookup above already binds the exact reservation,
+    // run, and gate generation.
+    if source.request.run != read.run {
         return Err(unknown("qualification accounting read binding"));
     }
     let gate = source
