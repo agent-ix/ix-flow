@@ -14,6 +14,7 @@ mod receipt;
 mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
+pub(crate) use ledger::BoardAssignmentAuthority;
 pub use ledger::Reply;
 pub(crate) use ledger::{
     assurance_readback, check_local, execute, m71_duty_readback, m71_original_readback,
@@ -301,6 +302,26 @@ pub struct Assignment {
     pub case: (String, String, String),
     /// Current assignment and ownership epoch.
     pub assignment: (String, u64),
+}
+
+/// Owner callback for a guarded Board M12 current-assignment readback.
+///
+/// The host adapter must retain Board's authenticated owner guard through the
+/// returned Flow fence. A copied `CaseAuthorityCut` from
+/// `plan::assign::protected_readback` is insufficient to authorize a read
+/// after the assignment can change. The returned cut must carry independent
+/// current reader authorization and identity as well as the exact assignment.
+/// It must return `None` on any unavailable or refused source; `None` never
+/// means that an assignment is absent. Until Board exports the held callback,
+/// this boundary must refuse.
+pub trait M12AssignmentReadback {
+    /// Acquire the Board assignment fence for the exact M71 run and key.
+    fn acquire_current_assignment<'a>(
+        &'a self,
+        run: &str,
+        key: &str,
+        admitted: &Assignment,
+    ) -> Option<Box<dyn Fence + 'a>>;
 }
 
 /// External consumers receive scoped readback only. The owner binds the

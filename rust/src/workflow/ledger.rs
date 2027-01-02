@@ -1,5 +1,6 @@
 //! One writer and one durable history for both machines. The current run and
 //! gate are the last committed snapshot for that run, never a second cache.
+use super::M12AssignmentReadback;
 use super::*;
 use crate::event::{verify_chain, Event, GENESIS_HASH};
 use crate::instance::Instance;
@@ -49,6 +50,81 @@ struct Ledger {
     version: u8,
     head: String,
     records: Vec<Record>,
+}
+
+/// Read-only Board assignment authority used by the production M29 receipt
+/// reader. The host supplies exactly one Board-owned held M12 readback callback.
+/// This fence does not join a M29 E160 to the M71 invocation or definition hash.
+pub(crate) struct BoardAssignmentAuthority {
+    store: Store,
+    readback: Box<dyn M12AssignmentReadback>,
+}
+
+impl BoardAssignmentAuthority {
+    pub(crate) fn new(store: Store, readback: Box<dyn M12AssignmentReadback>) -> Self {
+        Self { store, readback }
+    }
+}
+
+impl Authority for BoardAssignmentAuthority {
+    #[implements("FR-026-AC-6", "FR-026-AC-7")]
+    fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
+        let assignment = {
+            let _lock = self.store.lock()?;
+            let ledger = Ledger::open(self.store.root(), &synchronize)?;
+            let mut admissions = ledger.records.iter().filter(|record| {
+                record.row == "M71-admission"
+                    && record.request.run == run
+                    && record.request.key == key
+                    && matches!(record.request.command, Command::Create)
+                    && record
+                        .event
+                        .as_ref()
+                        .is_some_and(|event| event.payload["event_kind"] == "E284")
+            });
+            let admission = admissions
+                .next()
+                .ok_or_else(|| unknown("M71 admission for Board assignment read"))?;
+            if admissions.next().is_some() {
+                return Err(unknown("ambiguous M71 admission for Board assignment read"));
+            }
+            let current = ledger
+                .current(run)
+                .ok_or_else(|| unknown("M71 current run for Board assignment read"))?;
+            if current.assignment != admission.assignment
+                || current.definition != admission.definition_hash
+                || current.invocation != admission.invocation
+            {
+                return Err(unknown("M71 current assignment binding"));
+            }
+            let assignment = admission
+                .assignment
+                .clone()
+                .ok_or_else(|| unknown("M71 assignment binding"))?;
+            assignment
+        };
+        let fence = self
+            .readback
+            .acquire_current_assignment(run, key, &assignment)
+            .ok_or_else(|| unknown("Board M12 current assignment readback"))?;
+        let cut = fence.cut();
+        let assignment_matches = cut.assignment.as_ref() == Some(&assignment)
+            && cut.current_assignment.as_ref() == Some(&assignment)
+            && matches!(
+                cut.consumer.as_ref(),
+                Some(Consumer::Board(current)) if current == &assignment
+            );
+        if cut.original.run != run
+            || cut.original.key != key
+            || cut.original.command != Command::Read
+            || !cut.read
+            || cut.read_token
+            || !assignment_matches
+        {
+            return Err(unknown("Board M12 assignment mismatch"));
+        }
+        Ok(fence)
+    }
 }
 
 fn io(e: io::Error) -> CoreError {
@@ -544,18 +620,18 @@ fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
     }
     if c.assignment != c.current_assignment
         || c.assignment.as_ref().is_some_and(|a| {
-            a.task.0 != a.case.0
-                || [
-                    &a.role.0,
-                    &a.role.1,
-                    &a.task.0,
-                    &a.task.1,
-                    &a.case.1,
-                    &a.case.2,
-                    &a.assignment.0,
-                ]
-                .iter()
-                .any(|s| s.trim().is_empty())
+            [
+                &a.role.0,
+                &a.role.1,
+                &a.task.0,
+                &a.task.1,
+                &a.case.0,
+                &a.case.1,
+                &a.case.2,
+                &a.assignment.0,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
         })
     {
         return Err(unknown("M29 assignment"));
