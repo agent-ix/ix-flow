@@ -438,6 +438,66 @@ impl Cut {
     }
 }
 
+/// Token-free projection of an authenticated assurance-scoped owner read.
+///
+/// This type intentionally omits `Cut::presentation` and other fields that
+/// are irrelevant to a M70 readback and may carry acknowledgement material.
+#[derive(Debug, Clone)]
+pub struct AssuranceReadCut {
+    /// Authenticated read request for the resolved run and key.
+    pub original: Request,
+    /// Owner-authenticated grant for this read.
+    pub authorization: Proof,
+    /// Original owner-issued input occurrence for this read.
+    pub cause: Proof,
+    /// Bound Board invocation.
+    pub invocation: String,
+    /// Exact approved workflow definition.
+    pub definition_hash: String,
+    /// Authenticated principal.
+    pub principal: String,
+    /// Authenticated actor type.
+    pub actor: crate::event::ActorKind,
+    /// Applicable workflow role.
+    pub role: String,
+    /// Issuer of this owner read.
+    pub issuer: String,
+    /// Original assignment, when the workflow is assignment-backed.
+    pub assignment: Option<Assignment>,
+    /// Independently checked current assignment.
+    pub current_assignment: Option<Assignment>,
+    /// Consumer marker, always `Consumer::Assurance` for this API.
+    pub consumer: Consumer,
+    /// Whether the owner allows this read.
+    pub read: bool,
+    /// Whether sensitive gate references are allowed; always false here.
+    pub read_token: bool,
+    /// Approved common contract and revision for each machine.
+    pub contracts: BTreeMap<String, (String, String)>,
+}
+
+impl AssuranceReadCut {
+    fn from_owner(cut: &Cut) -> Self {
+        Self {
+            original: cut.original.clone(),
+            authorization: cut.authorization.clone(),
+            cause: cut.cause.clone(),
+            invocation: cut.invocation.clone(),
+            definition_hash: cut.definition_hash.clone(),
+            principal: cut.principal.clone(),
+            actor: cut.actor,
+            role: cut.role.clone(),
+            issuer: cut.issuer.clone(),
+            assignment: cut.assignment.clone(),
+            current_assignment: cut.current_assignment.clone(),
+            consumer: Consumer::Assurance,
+            read: cut.read,
+            read_token: false,
+            contracts: cut.contracts.clone(),
+        }
+    }
+}
+
 /// Receipt for the original effect set, including a verified empty set.
 #[derive(Debug, Clone)]
 pub enum Custody {

@@ -833,14 +833,15 @@ pub(crate) fn assurance_readback<Q, T>(
     authority: &dyn Authority,
     original: &Proof,
     query: &Q,
-    visit: impl FnOnce(&Cut, &Reply, &Proof, &Q) -> T,
+    visit: impl FnOnce(&AssuranceReadCut, &Reply, &Proof, &Q) -> T,
 ) -> Result<T> {
     let request = locate_decision(store, original, &synchronize)?;
     let mut result = None;
     let mut visit = Some(visit);
     let mut observe = |cut: &Cut, reply: &Reply, decision: &Proof| {
         if let Some(visit) = visit.take() {
-            result = Some(visit(cut, reply, decision, query));
+            let safe_cut = AssuranceReadCut::from_owner(cut);
+            result = Some(visit(&safe_cut, reply, decision, query));
         }
     };
     transact_inner(
@@ -887,6 +888,13 @@ fn locate_decision(
     let current = ledger
         .current(&record.request.run)
         .ok_or_else(|| unknown("workflow run"))?;
+    let event = record
+        .event
+        .as_ref()
+        .ok_or_else(|| unknown("workflow decision original"))?;
+    if !current_gate_matches(record, current, event, original) {
+        return Err(unknown("workflow decision is no longer current"));
+    }
     Ok(Request {
         run: record.request.run.clone(),
         key: record.request.key.clone(),
@@ -894,6 +902,46 @@ fn locate_decision(
         gate: None,
         command: Command::Read,
     })
+}
+
+fn current_gate_matches(record: &Record, current: &Run, event: &Event, original: &Proof) -> bool {
+    let Some(decision_run) = record.run.as_ref() else {
+        return false;
+    };
+    let Some(decision_gate) = decision_run.gate.as_ref() else {
+        return false;
+    };
+    let Some(current_gate) = current.gate.as_ref() else {
+        return false;
+    };
+    let subject = format!("{}/{}", decision_run.id, decision_gate.compare.generation);
+    let event_kind = event.payload["event_kind"].as_str();
+    decision_run.id == record.request.run
+        && current.id == record.request.run
+        && decision_gate.compare == current_gate.compare
+        && decision_gate.outcome.as_deref() == Some(original.reference.as_str())
+        && current_gate.outcome.as_deref() == Some(original.reference.as_str())
+        && event.id == original.reference
+        && event.payload["event_id"]["kind"] == "event"
+        && event.payload["event_id"]["issuer"] == original.authority
+        && event.payload["event_id"]["issued_id"] == original.reference
+        && event.payload["subject_kind"] == "workflow_gate"
+        && event.payload["subject_id"]["kind"] == "workflow_gate"
+        && event.payload["subject_id"]["issuer"] == "ix-flow"
+        && event.payload["subject_id"]["issued_id"] == subject
+        && match event_kind {
+            Some("E287") => {
+                matches!(
+                    decision_gate.state,
+                    GateState::Acknowledged | GateState::Refused
+                ) && decision_gate.state == current_gate.state
+            }
+            Some("E288") => {
+                decision_gate.state == GateState::AutoAcknowledged
+                    && current_gate.state == GateState::AutoAcknowledged
+            }
+            _ => false,
+        }
 }
 
 #[implements("FR-026-AC-6", "FR-026-AC-7")]
@@ -948,9 +996,9 @@ fn transact_inner(
                     && record.row.starts_with("M72-")
                     && event.id == original.reference
                     && matches!(wire["event_kind"].as_str(), Some("E287" | "E288")))
-                .then_some(event)
+                .then_some((record, event))
             });
-            let event = found
+            let (record, event) = found
                 .next()
                 .ok_or_else(|| unknown("workflow decision original"))?;
             if found.next().is_some()
@@ -960,6 +1008,12 @@ fn transact_inner(
                 || event.payload["subject_kind"] != "workflow_gate"
             {
                 return Err(unknown("workflow decision original"));
+            }
+            let current = ledger
+                .current(&q.run)
+                .ok_or_else(|| unknown("workflow run"))?;
+            if !current_gate_matches(record, current, event, original) {
+                return Err(unknown("workflow decision is no longer current"));
             }
             Ok(original.clone())
         })

@@ -1635,11 +1635,20 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         authority: "ix-flow".into(),
         reference: decision.events[0].id.clone(),
     };
+    let token_reference = decision.events[0].payload["payload"]["token"]["issued_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut read = s.offer(Command::Read, "observer");
     read.original.key = decision_key;
     read.original.gate = None;
     read.consumer = Some(Consumer::Assurance);
     read.read_token = false;
+    read.presentation = Some((
+        principal("person"),
+        token_reference.clone(),
+        vec!["approve".into()],
+    ));
     let request = read.original.clone();
     s.lab.register(read, BEFORE);
     {
@@ -1654,18 +1663,14 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         &original,
         &query,
         |cut, reply, exact, query| {
-            assert!(matches!(cut.consumer, Some(Consumer::Assurance)));
+            assert!(matches!(cut.consumer, Consumer::Assurance));
             assert!(!cut.read_token);
             assert_eq!(cut.original, request);
             assert_eq!(exact.authority, original.authority);
             assert_eq!(exact.reference, original.reference);
             assert_eq!(reply.instance.0["id"], "demo");
             assert_eq!(query, &("plan", "scope", "required-method"));
-            assert!(!reply
-                .instance
-                .0
-                .to_string()
-                .contains(&decision.events[0].payload["payload"]["token"].to_string()));
+            assert!(!format!("{cut:?}{reply:?}").contains(&token_reference));
             reply.instance.0["stateVersion"].as_u64().unwrap()
         },
     )

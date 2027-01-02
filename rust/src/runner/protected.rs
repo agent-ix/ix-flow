@@ -29,7 +29,7 @@ impl Runner {
         &self,
         original: &workflow::Proof,
         query: &Q,
-        visit: impl FnOnce(&workflow::Cut, &workflow::Reply, &workflow::Proof, &Q) -> T,
+        visit: impl FnOnce(&workflow::AssuranceReadCut, &workflow::Reply, &workflow::Proof, &Q) -> T,
     ) -> Result<T> {
         let authority = self
             .authority
