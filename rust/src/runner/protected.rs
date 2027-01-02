@@ -18,13 +18,14 @@ impl Runner {
         self
     }
 
-    /// Visit an exact M72 workflow decision under the authenticated M70 read
-    /// fence. Flow resolves the M71 admission request and read request from its
-    /// own protected ledger and invokes the callback before releasing the fence.
+    /// Visit the exact M72 gate named by the authenticated M70 observation
+    /// source. `gate_proof` comes from `Observation::Source` and is distinct
+    /// from the M70 locator original carried opaquely in `query`. Flow resolves
+    /// the M71 admission and read requests from its ledger before visiting.
     #[implements("FR-026-AC-8")]
     pub fn with_assurance_readback<Q, T>(
         &self,
-        original: &workflow::Proof,
+        gate_proof: &workflow::Proof,
         query: &Q,
         visit: impl FnOnce(
             &workflow::AssuranceReadCut,
@@ -41,7 +42,7 @@ impl Runner {
             .protected_store
             .as_ref()
             .ok_or_else(|| workflow::unknown("protected store"))?;
-        workflow::assurance_readback(store, authority, original, query, visit)
+        workflow::assurance_readback(store, authority, gate_proof, query, visit)
     }
 
     /// Submit an explicit internal, control or gate request. No operation

@@ -1665,6 +1665,7 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
         reference: "evt_not_in_ledger".into(),
     };
     let query = (
+        "event(25)",
         "plan-key",
         "scope",
         ["required-method"],
@@ -1720,6 +1721,7 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
             assert_eq!(
                 query,
                 &(
+                    "event(25)",
                     "plan-key",
                     "scope",
                     ["required-method"],

@@ -831,11 +831,11 @@ pub(crate) fn execute(
 pub(crate) fn assurance_readback<Q, T>(
     store: &Store,
     authority: &dyn Authority,
-    original: &Proof,
+    gate_proof: &Proof,
     query: &Q,
     visit: impl FnOnce(&AssuranceReadCut, &Reply, &Q, &AssuranceEvent) -> T,
 ) -> Result<T> {
-    let located = locate_decision(store, original, &synchronize)?;
+    let located = locate_decision(store, gate_proof, &synchronize)?;
     let request = located.read_request;
     let admission_request = located.admission_request;
     let decision = located.decision;
@@ -853,7 +853,7 @@ pub(crate) fn assurance_readback<Q, T>(
         &request,
         None,
         &synchronize,
-        Some(original),
+        Some(gate_proof),
         Some(&mut observe),
     )?;
     result.ok_or_else(|| unknown("assurance readback callback"))
@@ -867,10 +867,10 @@ struct LocatedDecision {
 
 fn locate_decision(
     store: &Store,
-    original: &Proof,
+    gate_proof: &Proof,
     sync: &dyn Fn(&Path) -> io::Result<()>,
 ) -> Result<LocatedDecision> {
-    if original.authority != "ix-flow" || original.reference.trim().is_empty() {
+    if gate_proof.authority != "ix-flow" || gate_proof.reference.trim().is_empty() {
         return Err(unknown("workflow decision identity"));
     }
     let _lock = store.lock()?;
@@ -880,10 +880,10 @@ fn locate_decision(
         let wire = &event.payload;
         let decision = matches!(wire["event_kind"].as_str(), Some("E287" | "E288"));
         (record.row.starts_with("M72-")
-            && event.id == original.reference
+            && event.id == gate_proof.reference
             && wire["event_id"]["kind"] == "event"
-            && wire["event_id"]["issuer"] == original.authority
-            && wire["event_id"]["issued_id"] == original.reference
+            && wire["event_id"]["issuer"] == gate_proof.authority
+            && wire["event_id"]["issued_id"] == gate_proof.reference
             && wire["subject_kind"] == "workflow_gate"
             && decision)
             .then_some(record)
@@ -901,7 +901,7 @@ fn locate_decision(
         .event
         .as_ref()
         .ok_or_else(|| unknown("workflow decision original"))?;
-    if !current_gate_matches(record, current, event, original) {
+    if !current_gate_matches(record, current, event, gate_proof) {
         return Err(unknown("workflow decision is no longer current"));
     }
     let mut admissions = ledger.records.iter().filter(|candidate| {
