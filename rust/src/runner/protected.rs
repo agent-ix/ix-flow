@@ -28,6 +28,23 @@ impl Runner {
         self
     }
 
+    /// Compose the production M71-backed M70 assurance authority. Flow
+    /// resolves the persisted E284 admission and current E287/E288 before
+    /// acquiring the M70 owner's enrollment fence. Missing enrollment refuses.
+    #[implements("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
+    pub fn with_m70_assurance_enrollment(
+        mut self,
+        enrollment: Box<dyn workflow::M70AssuranceEnrollment>,
+    ) -> Self {
+        if let Some(store) = self.protected_store.as_ref() {
+            self.authority = Some(Box::new(workflow::M71AssuranceAuthority::new(
+                store.clone(),
+                enrollment,
+            )));
+        }
+        self
+    }
+
     /// Supply original operation coordinates to the next Runner call.
     #[implements("FR-026-AC-8")]
     pub fn with_request(mut self, key: String, revision: u64, gate: Option<Compare>) -> Self {

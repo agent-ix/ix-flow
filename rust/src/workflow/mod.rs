@@ -14,12 +14,12 @@ mod receipt;
 mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
-pub(crate) use ledger::BoardAssignmentAuthority;
 pub use ledger::Reply;
 pub(crate) use ledger::{
     assurance_readback, check_local, execute, m71_duty_readback, m71_original_readback,
     qualification_readback,
 };
+pub(crate) use ledger::{BoardAssignmentAuthority, M71AssuranceAuthority};
 pub(crate) use run::edge;
 
 /// The approved workflow binding. Only the definition reader constructs this.
@@ -321,6 +321,22 @@ pub trait M12AssignmentReadback {
         run: &str,
         key: &str,
         admitted: &Assignment,
+    ) -> Option<Box<dyn Fence + 'a>>;
+}
+
+/// The M70 owner supplies a held, current enrollment fence for one persisted
+/// M71 admission and its current M72 decision. The callback must authenticate
+/// its own M70 plan, scope and required-method relation; Flow does not infer
+/// those facts from the workflow phase or decision. Returning `None` refuses
+/// the read.
+pub trait M70AssuranceEnrollment {
+    /// Acquire the M70 enrollment fence for this exact current Flow original.
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        run: &str,
+        key: &str,
+        admission: &M71OriginalReceipt,
+        gate: &Proof,
     ) -> Option<Box<dyn Fence + 'a>>;
 }
 

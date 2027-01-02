@@ -831,6 +831,30 @@ impl M12AssignmentReadback for Lab {
         Some(fence)
     }
 }
+impl M70AssuranceEnrollment for Lab {
+    fn acquire_current_enrollment<'a>(
+        &'a self,
+        run: &str,
+        key: &str,
+        admission: &M71OriginalReceipt,
+        gate: &Proof,
+    ) -> Option<Box<dyn Fence + 'a>> {
+        if admission.subject_id != run
+            || admission.event_kind != "E284"
+            || gate.authority != "ix-flow"
+            || gate.reference.trim().is_empty()
+        {
+            return None;
+        }
+        let fence = self.acquire(run, key).ok()?;
+        let cut = fence.cut();
+        (cut.original.command == Command::Read
+            && cut.read
+            && !cut.read_token
+            && matches!(cut.consumer.as_ref(), Some(Consumer::Assurance)))
+        .then_some(fence)
+    }
+}
 
 struct UnavailableM12AssignmentReadback;
 
@@ -1779,11 +1803,67 @@ fn assurance_readback_resolves_the_persisted_gate_and_visits_under_its_cut() {
                 )
             );
             assert!(!format!("{cut:?}{reply:?}{event:?}").contains(&token_reference));
-            reply.instance.0["stateVersion"].as_u64().unwrap()
+            (
+                reply.instance.0["stateVersion"].as_u64().unwrap(),
+                event.admission.id.clone(),
+            )
         })
         .unwrap();
-    assert_eq!(observed, s.revision);
+    assert_eq!(observed.0, s.revision);
+    let m70_runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_m70_assurance_enrollment(Box::new(s.lab.clone()));
+    let owner_observed = m70_runner
+        .with_assurance_readback(&original, &query, |cut, _, _, event| {
+            assert!(matches!(cut.consumer, Consumer::Assurance));
+            assert!(!cut.read_token);
+            assert_eq!(event.id, original.reference);
+            event.admission.id.clone()
+        })
+        .unwrap();
+    assert_eq!(owner_observed, observed.1);
     assert_eq!(std::fs::read(ledger_path).unwrap(), before);
+}
+
+#[trace("FR-026-AC-6", "FR-026-AC-8")]
+#[test]
+fn production_m70_authority_reads_the_current_automatic_decision() {
+    let mut s = Scenario::new();
+    s.start();
+    s.step(
+        Command::Advance {
+            to: "revise".into(),
+        },
+        "run_owner",
+    );
+    s.step(Command::Propose, "workflow_reader");
+    s.step(Command::Evaluate, "workflow_reader");
+    let decision = s.step(Command::Decide, "gate_owner");
+    assert_eq!(decision.events[0].payload["event_kind"], "E288");
+    let gate_key = format!("request/{}", s.sequence);
+    let gate = Proof {
+        authority: "ix-flow".into(),
+        reference: decision.events[0].id.clone(),
+    };
+    let mut read = s.offer(Command::Read, "assurance_reader");
+    read.original.key = gate_key;
+    read.original.gate = None;
+    read.consumer = Some(Consumer::Assurance);
+    read.read_token = false;
+    read.presentation = None;
+    s.lab.register(read, BEFORE);
+    let runner = crate::runner::Runner::new(s.dir.path().to_owned(), Path::new("."))
+        .with_m70_assurance_enrollment(Box::new(s.lab.clone()));
+    let observed = runner
+        .with_assurance_readback(&gate, &(), |cut, reply, _, event| {
+            assert!(matches!(cut.consumer, Consumer::Assurance));
+            assert!(!cut.read_token);
+            assert_eq!(event.event_kind, "E288");
+            assert_eq!(event.admission.event_kind, "E284");
+            assert_eq!(reply.instance.0["records"]["outcome"], gate.reference);
+            event.id.clone()
+        })
+        .unwrap();
+    assert_eq!(observed, gate.reference);
 }
 
 #[trace("FR-026-AC-6", "FR-026-AC-8")]
