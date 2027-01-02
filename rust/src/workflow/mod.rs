@@ -304,19 +304,24 @@ pub struct Assignment {
     pub assignment: (String, u64),
 }
 
-/// Owner callback for the current Board M12 assignment readback.
+/// Owner callback for a guarded Board M12 current-assignment readback.
 ///
-/// The host adapter must call Board's `plan::assign::protected_readback` for
-/// this exact admitted assignment and map its `CaseAuthorityCut` fields to
-/// this existing type: role and task use each declaration subject's
-/// `issued_id` and revision; case uses the case-kind declaration `issued_id`,
-/// the case `issued_id`, and `pre_revision`; assignment uses the assignment
-/// subject `issued_id` and a checked numeric `assignment_epoch`. It must
-/// return `None` on any unreadable, stale, ambiguous, malformed, or refused
-/// Board result; `None` never means that an assignment is absent.
+/// The host adapter must retain Board's authenticated owner guard through the
+/// returned Flow fence. A copied `CaseAuthorityCut` from
+/// `plan::assign::protected_readback` is insufficient to authorize a read
+/// after the assignment can change. The returned cut must carry independent
+/// current reader authorization and identity as well as the exact assignment.
+/// It must return `None` on any unavailable or refused source; `None` never
+/// means that an assignment is absent. Until Board exports the held callback,
+/// this boundary must refuse.
 pub trait M12AssignmentReadback {
-    /// Read and map the current Board assignment for this exact M71 binding.
-    fn current_assignment(&self, admitted: &Assignment) -> Option<Assignment>;
+    /// Acquire the Board assignment fence for the exact M71 run and key.
+    fn acquire_current_assignment<'a>(
+        &'a self,
+        run: &str,
+        key: &str,
+        admitted: &Assignment,
+    ) -> Option<Box<dyn Fence + 'a>>;
 }
 
 /// External consumers receive scoped readback only. The owner binds the

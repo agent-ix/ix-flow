@@ -53,9 +53,8 @@ struct Ledger {
 }
 
 /// Read-only Board assignment authority used by the production M29 receipt
-/// reader. The host supplies exactly one Board-owned M12 readback callback.
-/// This fence authenticates the current assignment only; it does not join a
-/// M29 E160 to the M71 invocation or definition hash.
+/// reader. The host supplies exactly one Board-owned held M12 readback callback.
+/// This fence does not join a M29 E160 to the M71 invocation or definition hash.
 pub(crate) struct BoardAssignmentAuthority {
     store: Store,
     readback: Box<dyn M12AssignmentReadback>,
@@ -67,37 +66,10 @@ impl BoardAssignmentAuthority {
     }
 }
 
-struct BoardAssignmentFence {
-    cut: Cut,
-}
-
-impl Fence for BoardAssignmentFence {
-    fn cut(&self) -> &Cut {
-        &self.cut
-    }
-
-    fn now(&self) -> Result<String> {
-        Err(unknown(
-            "read-only Board assignment fence has no mutation clock",
-        ))
-    }
-}
-
 impl Authority for BoardAssignmentAuthority {
+    #[implements("FR-026-AC-6", "FR-026-AC-7")]
     fn acquire(&self, run: &str, key: &str) -> Result<Box<dyn Fence + '_>> {
-        let (
-            authorization,
-            invocation,
-            definition_hash,
-            principal,
-            actor,
-            role,
-            issuer,
-            assignment,
-            evidence,
-            event,
-            revision,
-        ) = {
+        let assignment = {
             let _lock = self.store.lock()?;
             let ledger = Ledger::open(self.store.root(), &synchronize)?;
             let mut admissions = ledger.records.iter().filter(|record| {
@@ -129,86 +101,29 @@ impl Authority for BoardAssignmentAuthority {
                 .assignment
                 .clone()
                 .ok_or_else(|| unknown("M71 assignment binding"))?;
-            (
-                admission.authorization.clone(),
-                admission.invocation.clone(),
-                admission.definition_hash.clone(),
-                admission.principal.clone(),
-                admission.event.as_ref().map(|event| event.actor.kind),
-                admission
-                    .event
-                    .as_ref()
-                    .and_then(|event| event.payload["producer"].as_str())
-                    .ok_or_else(|| unknown("M71 admission producer"))?
-                    .to_owned(),
-                admission.issuer.clone(),
-                assignment,
-                admission.evidence.clone(),
-                admission
-                    .event
-                    .clone()
-                    .ok_or_else(|| unknown("M71 E284 original"))?,
-                current.revision,
-            )
+            assignment
         };
-        let current_assignment = self
+        let fence = self
             .readback
-            .current_assignment(&assignment)
+            .acquire_current_assignment(run, key, &assignment)
             .ok_or_else(|| unknown("Board M12 current assignment readback"))?;
-        if current_assignment != assignment {
+        let cut = fence.cut();
+        let assignment_matches = cut.assignment.as_ref() == Some(&assignment)
+            && cut.current_assignment.as_ref() == Some(&assignment)
+            && matches!(
+                cut.consumer.as_ref(),
+                Some(Consumer::Board(current)) if current == &assignment
+            );
+        if cut.original.run != run
+            || cut.original.key != key
+            || cut.original.command != Command::Read
+            || !cut.read
+            || cut.read_token
+            || !assignment_matches
+        {
             return Err(unknown("Board M12 assignment mismatch"));
         }
-        let actor = actor.ok_or_else(|| unknown("M71 admission actor"))?;
-        let original = Request {
-            run: run.to_owned(),
-            key: key.to_owned(),
-            revision,
-            gate: None,
-            command: Command::Read,
-        };
-        let cut = Cut {
-            root: self.store.root().to_owned(),
-            authorization,
-            cause: Proof {
-                authority: "M71".into(),
-                reference: event.id.clone(),
-            },
-            original,
-            invocation,
-            definition_hash,
-            principal,
-            actor,
-            role,
-            issuer,
-            assignment: Some(assignment.clone()),
-            current_assignment: Some(assignment.clone()),
-            consumer: Some(Consumer::Board(assignment)),
-            contracts: BTreeMap::from([
-                (
-                    "M71".into(),
-                    (selection::CONTRACT.into(), selection::COMMON.into()),
-                ),
-                (
-                    "M72".into(),
-                    (selection::CONTRACT.into(), selection::COMMON.into()),
-                ),
-            ]),
-            facts: evidence,
-            permitted: Some(true),
-            read: true,
-            read_token: false,
-            human: None,
-            presentation: None,
-            automatic: None,
-            capability: None,
-            cleared: None,
-            delegate_for: None,
-            custody: None,
-            verdicts: BTreeMap::new(),
-            clock: None,
-            wait: None,
-        };
-        Ok(Box::new(BoardAssignmentFence { cut }))
+        Ok(fence)
     }
 }
 
@@ -705,18 +620,18 @@ fn validate_scope(q: &Request, c: &Cut, r: Option<&Run>) -> Result<()> {
     }
     if c.assignment != c.current_assignment
         || c.assignment.as_ref().is_some_and(|a| {
-            a.task.0 != a.case.0
-                || [
-                    &a.role.0,
-                    &a.role.1,
-                    &a.task.0,
-                    &a.task.1,
-                    &a.case.1,
-                    &a.case.2,
-                    &a.assignment.0,
-                ]
-                .iter()
-                .any(|s| s.trim().is_empty())
+            [
+                &a.role.0,
+                &a.role.1,
+                &a.task.0,
+                &a.task.1,
+                &a.case.0,
+                &a.case.1,
+                &a.case.2,
+                &a.assignment.0,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
         })
     {
         return Err(unknown("M29 assignment"));

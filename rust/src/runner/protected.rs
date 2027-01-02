@@ -14,7 +14,7 @@ impl Runner {
     /// Compose the production read-only Board assignment authority around
     /// the host's Board M12 current-assignment callback. A missing or refused
     /// callback keeps the protected read unavailable.
-    #[implements("FR-026-AC-8")]
+    #[implements("FR-026-AC-6", "FR-026-AC-7", "FR-026-AC-8")]
     pub fn with_m12_assignment_readback(
         mut self,
         readback: Box<dyn workflow::M12AssignmentReadback>,
