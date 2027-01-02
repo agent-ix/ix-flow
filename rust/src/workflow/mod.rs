@@ -15,7 +15,7 @@ mod run;
 mod selection;
 pub(crate) use gate::{local_gate, matches_reference, Route};
 pub use ledger::Reply;
-pub(crate) use ledger::{assurance_readback, check_local, execute};
+pub(crate) use ledger::{assurance_readback, check_local, execute, qualification_readback};
 pub(crate) use run::edge;
 
 /// The approved workflow binding. Only the definition reader constructs this.
@@ -330,7 +330,7 @@ impl Principal {
 }
 
 /// The independently verified origin of one guard input.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proof {
     /// Exact issuing machine.
@@ -495,6 +495,206 @@ pub struct AssuranceEvent {
     pub subject_revision: u64,
 }
 
+/// Exact Flow original event identities requested by a qualified M76 read.
+/// The owner validates every identity against its protected ledger; these
+/// coordinates never authorize a workflow mutation.
+#[derive(Debug, Clone)]
+pub struct QualificationReadRequest {
+    /// Exact M72 original gate event used to locate the protected run. Omit it
+    /// only when requesting non-event M72 accounting sources by E505 proof.
+    pub gate: Option<Proof>,
+    /// Exact source originals M76 will compare inside the fenced visitor.
+    pub receipts: Vec<Proof>,
+    /// Exact M71 E505 reservations whose M72 accounting source is required.
+    pub accounting_for: Vec<Proof>,
+    /// Deferred E286 originals for which M76 requires an owner-proved absence
+    /// of a phase commit in the same gate generation.
+    pub no_phase_commit_for: Vec<Proof>,
+}
+
+/// Token-free owner cut for a qualification read.
+#[derive(Debug, Clone)]
+pub struct QualificationReadCut {
+    /// Authenticated current read request.
+    pub original: Request,
+    /// Original M71 E284 admission request for this run.
+    pub admission_request: Request,
+    /// Authenticated owner grant for this read.
+    pub authorization: Proof,
+    /// Authenticated owner cause for this read.
+    pub cause: Proof,
+    /// Owner-bound invocation identity.
+    pub invocation: String,
+    /// Exact approved workflow definition hash.
+    pub definition_hash: String,
+    /// Authenticated principal.
+    pub principal: String,
+    /// Authenticated issuing owner.
+    pub issuer: String,
+    /// Consumer marker, always `Consumer::Qualification`.
+    pub consumer: Consumer,
+    /// Whether the owner allows this read; always true for this callback.
+    pub read: bool,
+    /// Whether gate tokens may be read; always false for this callback.
+    pub read_token: bool,
+}
+
+/// Gate identity carried by an original M72 receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationGateIdentity {
+    /// Flow-qualified workflow gate identity.
+    pub id: String,
+    /// Exact M72 gate generation.
+    pub generation: u64,
+}
+
+/// Safe source decision represented by an original Flow receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualificationDecision {
+    /// M71 admitted the workflow run.
+    Admission,
+    /// M72 deferred the gate.
+    Deferred,
+    /// A human acknowledged the gate.
+    HumanAcknowledged,
+    /// A human refused the gate.
+    HumanRefused,
+    /// M72 automatically acknowledged the gate.
+    AutomaticAcknowledgement,
+    /// M72 independently expired the gate.
+    Expired,
+    /// M71 committed a phase transition.
+    PhaseCommitted,
+    /// M71 cancelled the run.
+    Cancelled,
+}
+
+/// Token-free projection of one exact, persisted Flow original.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationReceipt {
+    /// Exact event identity, issued by Flow.
+    pub event: Proof,
+    /// Physical workflow event kind.
+    pub kind: String,
+    /// Declared catalogue event kind, such as E287.
+    pub event_kind: String,
+    /// Declared event schema version.
+    pub schema_version: String,
+    /// Event envelope issuer.
+    pub issuer: String,
+    /// Hash of the persisted event envelope.
+    pub hash: String,
+    /// Producer role and principal identity.
+    pub producer: String,
+    /// Producer principal.
+    pub producer_identity: Principal,
+    /// Declared subject kind and qualified identity.
+    pub subject_kind: String,
+    /// Subject identity, including the gate generation for M72 events.
+    pub subject_id: String,
+    /// Declared subject revision.
+    pub subject_revision: u64,
+    /// Workflow run identity authenticated by the owner ledger.
+    pub run: String,
+    /// Exact workflow definition hash in the owner ledger.
+    pub definition_hash: String,
+    /// Exact common model revision declared by the event envelope.
+    pub model_revision: String,
+    /// Owner-bound invocation identity.
+    pub invocation: String,
+    /// Catalogue correlation identity.
+    pub correlation_id: String,
+    /// Exact gate identity for M72 receipts.
+    pub gate: Option<QualificationGateIdentity>,
+    /// Exact M71 E505 reservation consumed by this receipt, when applicable.
+    pub reservation: Option<Proof>,
+    /// Safe source decision derived from the exact original.
+    pub decision: QualificationDecision,
+}
+
+/// Public state of a protected M72 gate accounting snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualificationAccountingGateState {
+    /// Proposed, before prerequisite evaluation.
+    Proposed,
+    /// Open and eligible for its declared decision.
+    Open,
+    /// Deferred while waiting for a human decision.
+    Deferred,
+    /// Awaiting acknowledgement after presentation.
+    AwaitingAcknowledgement,
+    /// Human acknowledged.
+    Acknowledged,
+    /// Automatically acknowledged.
+    AutoAcknowledged,
+    /// Human refused.
+    Refused,
+    /// Independently expired.
+    Expired,
+    /// Superseded by an exact later reservation.
+    Superseded,
+}
+
+/// Identifiable non-event record retained in the protected accounting chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationAccountingRecord {
+    /// Exact reducer row that produced this record.
+    pub row: String,
+    /// Protected ledger record identity.
+    pub record_id: String,
+    /// Original command coordinates for this record.
+    pub request: Request,
+}
+
+/// Exact B18/B20/B21/B23 accounting source with its E505 and disposition joins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationAccountingReceipt {
+    /// Exact M71 E505 reservation receipt.
+    pub reservation: Proof,
+    /// M72 gate identity and generation bound to that reservation.
+    pub gate: QualificationGateIdentity,
+    /// State of the persisted accounting snapshot.
+    pub gate_state: QualificationAccountingGateState,
+    /// Gate revision from the exact M72 snapshot.
+    pub gate_revision: u64,
+    /// Exact non-event source row (M72-B18/B20/B21/B23).
+    pub source: QualificationAccountingRecord,
+    /// Exact M71 B30 release record for B18/B20.
+    pub release: Option<QualificationAccountingRecord>,
+    /// Exact E285/E504 disposition receipt joined to this accounting source.
+    pub disposition: QualificationReceipt,
+}
+
+/// Owner-verified negative proof that a deferred E286 did not receive an
+/// E285 phase commit in its gate generation at the protected ledger cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualificationNoPhaseCommit {
+    /// Exact deferred original this proof concerns.
+    pub deferred: Proof,
+    /// Flow workflow run identity.
+    pub run: String,
+    /// Exact deferred gate identity.
+    pub gate: QualificationGateIdentity,
+    /// Exact E505 reservation whose generation was checked for an E285.
+    pub reservation: Proof,
+    /// Protected ledger head against which absence was checked.
+    pub ledger_head: String,
+}
+
+/// Complete token-free qualification readback observed under the Flow fence.
+#[derive(Debug, Clone)]
+pub struct QualificationReadback {
+    /// Exact M71 E284 admission original.
+    pub admission: QualificationReceipt,
+    /// Requested M71 and M72 originals in request order.
+    pub receipts: Vec<QualificationReceipt>,
+    /// Requested original M72 accounting rows, each joined to its E505 and
+    /// exact E285/E504 disposition.
+    pub accounting: Vec<QualificationAccountingReceipt>,
+    /// Explicit owner-verified negative proofs requested for deferred E286s.
+    pub no_phase_commits: Vec<QualificationNoPhaseCommit>,
+}
+
 impl AssuranceReadCut {
     fn from_owner(cut: &Cut, admission_request: Request) -> Self {
         Self {
@@ -514,6 +714,24 @@ impl AssuranceReadCut {
             read: cut.read,
             read_token: false,
             contracts: cut.contracts.clone(),
+        }
+    }
+}
+
+impl QualificationReadCut {
+    fn from_owner(cut: &Cut, admission_request: Request) -> Self {
+        Self {
+            original: cut.original.clone(),
+            admission_request,
+            authorization: cut.authorization.clone(),
+            cause: cut.cause.clone(),
+            invocation: cut.invocation.clone(),
+            definition_hash: cut.definition_hash.clone(),
+            principal: cut.principal.clone(),
+            issuer: cut.issuer.clone(),
+            consumer: Consumer::Qualification,
+            read: cut.read,
+            read_token: false,
         }
     }
 }
